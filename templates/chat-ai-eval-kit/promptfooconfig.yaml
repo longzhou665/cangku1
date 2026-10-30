@@ -1,10 +1,11 @@
-# 由控制台「配置」自动生成，请优先在 UI 修改
-# 生成时间: 2026-10-30T07:34:20.423Z
+# 由控制台自动生成，请在 UI 修改
+# 2026-10-30T07:44:53.917Z
 description: 知策（内部知识助手标准评测套件）
 prompts:
   - file://prompts/system.md
 providers:
-  - file://providers/mock-chat.js
+  - id: file://providers/mock-chat.js
+    label: 本地 Mock
 defaultTest:
   vars:
     product_name: 知策

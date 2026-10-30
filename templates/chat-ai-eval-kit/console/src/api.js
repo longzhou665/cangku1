@@ -11,14 +11,14 @@ async function request(url, options = {}) {
     data = text;
   }
   if (!res.ok) {
-    const msg = data?.error || res.statusText || '请求失败';
-    throw new Error(msg);
+    throw new Error(data?.error || res.statusText || '请求失败');
   }
   return data;
 }
 
 export const api = {
   overview: () => request('/api/overview'),
+  setup: () => request('/api/setup'),
   cases: () => request('/api/cases'),
   saveCase: (id, body) =>
     request(`/api/cases/${encodeURIComponent(id)}`, {
@@ -35,12 +35,21 @@ export const api = {
   getSettings: () => request('/api/settings'),
   saveSettings: (body) =>
     request('/api/settings', { method: 'PUT', body: JSON.stringify(body) }),
-  testProvider: () => request('/api/settings/test-provider', { method: 'POST' }),
-  getGuide: async () => {
-    const res = await fetch('/api/guide');
-    if (!res.ok) throw new Error('无法加载操作说明');
-    return res.text();
-  },
+  addProvider: (type, label) =>
+    request('/api/providers', {
+      method: 'POST',
+      body: JSON.stringify({ type, label }),
+    }),
+  playground: (query, providerIds) =>
+    request('/api/playground', {
+      method: 'POST',
+      body: JSON.stringify({ query, providerIds }),
+    }),
+  testProviders: (providerIds, query) =>
+    request('/api/providers/test', {
+      method: 'POST',
+      body: JSON.stringify({ providerIds, query }),
+    }),
   listDocs: () => request('/api/docs'),
   getDoc: (id) => request(`/api/docs/${encodeURIComponent(id)}`),
   getReport: () => request('/api/report/latest'),

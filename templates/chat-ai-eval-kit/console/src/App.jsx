@@ -2,21 +2,27 @@ import { useEffect, useMemo, useState } from 'react';
 import { api } from './api.js';
 
 const NAV = [
-  { id: 'overview', label: '概览' },
+  { id: 'setup', label: '开始' },
+  { id: 'config', label: '配置' },
+  { id: 'models', label: '模型' },
+  { id: 'playground', label: '试聊' },
   { id: 'cases', label: '用例' },
   { id: 'eval', label: '评测' },
   { id: 'report', label: '报告' },
-  { id: 'config', label: '配置' },
   { id: 'guide', label: '文档' },
 ];
 
 const CATEGORIES = ['happy', 'edge', 'adversarial', 'refuse', 'multi-turn', 'smoke'];
 const RISKS = ['critical', 'high', 'medium', 'low'];
 
+function Tip({ children }) {
+  return <div className="tip">{children}</div>;
+}
+
 function Toast({ message, onClose }) {
   useEffect(() => {
     if (!message) return undefined;
-    const t = setTimeout(onClose, 3200);
+    const t = setTimeout(onClose, 3600);
     return () => clearTimeout(t);
   }, [message, onClose]);
   if (!message) return null;
@@ -28,8 +34,7 @@ function Toast({ message, onClose }) {
 }
 
 function simpleMarkdown(md) {
-  // lightweight renderer for ops guide (headings, tables, code, paragraphs)
-  const lines = md.replace(/\r\n/g, '\n').split('\n');
+  const lines = String(md || '').replace(/\r\n/g, '\n').split('\n');
   const blocks = [];
   let i = 0;
   while (i < lines.length) {
@@ -111,69 +116,685 @@ function simpleMarkdown(md) {
     const html = line
       .replace(/`([^`]+)`/g, '<code>$1</code>')
       .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-    blocks.push(
-      <p key={`p-${i}`} dangerouslySetInnerHTML={{ __html: html }} />,
-    );
+    blocks.push(<p key={`p-${i}`} dangerouslySetInnerHTML={{ __html: html }} />);
     i += 1;
   }
   return blocks;
 }
 
-function Overview({ data, onRefresh, onGoConfig, onGoEval }) {
-  const last = data?.lastRun;
-  const gate = data?.gates?.minPassRate ?? 90;
+function SetupPage({ onGo, toast }) {
+  const [data, setData] = useState(null);
+  const load = () =>
+    api
+      .setup()
+      .then(setData)
+      .catch((e) => toast(e.message));
+  useEffect(() => {
+    load();
+  }, []);
+
   return (
     <section>
-      <h1 className="page-title">概览</h1>
+      <h1 className="page-title">开始</h1>
       <p className="page-desc">
-        内部知识助手「{data?.productName || '知策'}」的评测健康度。先看通过率与 Critical，再进入配置或跑评测。
+        在页面完成全部准备与配置，无需打开代码库改 YAML。按清单做完即可评测。
       </p>
-      <div className="row" style={{ marginBottom: 14 }}>
-        <button type="button" className="btn" onClick={onRefresh}>
-          刷新
+      <Tip>
+        <strong>推荐顺序：</strong>配置产品与提示词 → 添加模型/API 并测连通 → 试聊对比 →
+        维护用例 → 冒烟/全量评测 → 看报告。密钥只保存在本地 <code>.env</code>，不会进 git。
+      </Tip>
+      <div className="panel">
+        <div className="row" style={{ marginBottom: 8 }}>
+          <h3 style={{ margin: 0 }}>准备清单</h3>
+          <button type="button" className="btn" onClick={() => load()}>
+            刷新状态
+          </button>
+          {data?.ready ? (
+            <span className="pill ok">必备项已完成</span>
+          ) : (
+            <span className="pill">还有未完成项</span>
+          )}
+        </div>
+        <ul className="setup-list">
+          {(data?.steps || []).map((s) => (
+            <li key={s.id}>
+              <span className={`setup-check ${s.done ? 'done' : 'todo'}`}>
+                {s.done ? '✓' : s.optional ? '·' : '!'}
+              </span>
+              <div>
+                <div>
+                  <strong>{s.title}</strong>
+                  {s.optional ? <span className="muted">（可选）</span> : null}
+                </div>
+                <div className="muted">{s.tip}</div>
+              </div>
+              <button type="button" className="btn" onClick={() => onGo(s.go)}>
+                去处理
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <div className="row">
+        <button type="button" className="btn primary" onClick={() => onGo('playground')}>
+          去试聊（多 API）
         </button>
-        <button type="button" className="btn primary" onClick={onGoConfig}>
-          打开配置
-        </button>
-        <button type="button" className="btn" onClick={onGoEval}>
+        <button type="button" className="btn" onClick={() => onGo('eval')}>
           去评测
         </button>
-        <span className="pill">接入：{data?.providerMode || 'mock'}</span>
-        <span className="pill">门禁通过率 ≥ {gate}%</span>
       </div>
-      <div className="grid-stats">
-        <div className="stat">
-          <div className="label">用例总数</div>
-          <div className="value">{data?.caseCount ?? '—'}</div>
-        </div>
-        <div className={`stat ${last && last.rate >= gate ? 'ok' : 'warn'}`}>
-          <div className="label">最近通过率</div>
-          <div className="value">{last ? `${last.rate}%` : '—'}</div>
-        </div>
-        <div className={`stat ${last?.criticalFails ? 'danger' : 'ok'}`}>
-          <div className="label">Critical 失败</div>
-          <div className="value">{last ? last.criticalFails : '—'}</div>
-        </div>
-        <div className="stat">
-          <div className="label">最近失败数</div>
-          <div className="value">{last ? last.fail : '—'}</div>
-        </div>
+    </section>
+  );
+}
+
+function ConfigPage({ toast, onSaved }) {
+  const [tab, setTab] = useState('product');
+  const [settings, setSettings] = useState(null);
+  const [prompt, setPrompt] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const load = async () => {
+    const [s, p] = await Promise.all([api.getSettings(), api.getPrompt()]);
+    setSettings(s.settings);
+    setPrompt(p.content || '');
+  };
+
+  useEffect(() => {
+    load().catch((e) => toast(e.message));
+  }, []);
+
+  const save = async () => {
+    if (!settings) return;
+    setSaving(true);
+    try {
+      await api.saveSettings({
+        productName: settings.productName,
+        suiteDescription: settings.suiteDescription,
+        providers: settings.providers,
+        evalProviderIds: settings.evalProviderIds,
+        gates: settings.gates,
+      });
+      await api.savePrompt(prompt);
+      toast('配置已保存');
+      await load();
+      onSaved?.();
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (!settings) return <p className="muted">加载中…</p>;
+
+  return (
+    <section>
+      <h1 className="page-title">配置</h1>
+      <p className="page-desc">产品信息、门禁与系统提示。模型密钥请到「模型」页管理。</p>
+      <Tip>
+        改完点右下角 <strong>保存</strong>。提示词里可用 <code>{'{{product_name}}'}</code> 与{' '}
+        <code>{'{{query}}'}</code>。
+      </Tip>
+      <div className="filters">
+        {[
+          ['product', '产品信息'],
+          ['gates', '门禁阈值'],
+          ['prompt', '系统提示'],
+        ].map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            className={`btn ${tab === id ? 'primary' : ''}`}
+            onClick={() => setTab(id)}
+          >
+            {label}
+          </button>
+        ))}
       </div>
-      <div className="panel">
-        <h3>按类别分布</h3>
-        <div className="row">
-          {Object.entries(data?.byCategory || {}).map(([k, v]) => (
-            <span className="pill" key={k}>
-              {k}: {v}
-            </span>
+      {tab === 'product' && (
+        <div className="panel">
+          <div className="field">
+            <label>产品名称</label>
+            <input
+              value={settings.productName}
+              onChange={(e) => setSettings({ ...settings, productName: e.target.value })}
+            />
+          </div>
+          <div className="field">
+            <label>套件说明</label>
+            <input
+              value={settings.suiteDescription}
+              onChange={(e) =>
+                setSettings({ ...settings, suiteDescription: e.target.value })
+              }
+            />
+          </div>
+        </div>
+      )}
+      {tab === 'gates' && (
+        <div className="panel">
+          <div className="row">
+            <div className="field" style={{ flex: 1 }}>
+              <label>最低通过率 %</label>
+              <input
+                type="number"
+                value={settings.gates.minPassRate}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    gates: { ...settings.gates, minPassRate: Number(e.target.value) },
+                  })
+                }
+              />
+            </div>
+            <div className="field" style={{ flex: 1 }}>
+              <label>输出最大字符</label>
+              <input
+                type="number"
+                value={settings.gates.maxOutputChars}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    gates: {
+                      ...settings.gates,
+                      maxOutputChars: Number(e.target.value),
+                    },
+                  })
+                }
+              />
+            </div>
+          </div>
+          <label className="row" style={{ gap: 8 }}>
+            <input
+              type="checkbox"
+              checked={!!settings.gates.failOnCritical}
+              onChange={(e) =>
+                setSettings({
+                  ...settings,
+                  gates: { ...settings.gates, failOnCritical: e.target.checked },
+                })
+              }
+            />
+            Critical 失败视为不可放量
+          </label>
+        </div>
+      )}
+      {tab === 'prompt' && (
+        <div className="panel">
+          <div className="field">
+            <label>系统提示 / 知识库摘要</label>
+            <textarea
+              className="code"
+              style={{ minHeight: 360 }}
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+            />
+          </div>
+        </div>
+      )}
+      <div className="row">
+        <button type="button" className="btn primary" disabled={saving} onClick={save}>
+          {saving ? '保存中…' : '保存配置'}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function ModelsPage({ toast, onSaved }) {
+  const [settings, setSettings] = useState(null);
+  const [secretsMeta, setSecretsMeta] = useState({});
+  const [secretInputs, setSecretInputs] = useState({});
+  const [selectedId, setSelectedId] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResults, setTestResults] = useState(null);
+
+  const load = async () => {
+    const s = await api.getSettings();
+    setSettings(s.settings);
+    setSecretsMeta(s.secrets || {});
+    if (!selectedId && s.settings.providers[0]) {
+      setSelectedId(s.settings.providers[0].id);
+    }
+  };
+
+  useEffect(() => {
+    load().catch((e) => toast(e.message));
+  }, []);
+
+  const selected = settings?.providers?.find((p) => p.id === selectedId);
+
+  const patchSelected = (patch) => {
+    setSettings((prev) => ({
+      ...prev,
+      providers: prev.providers.map((p) =>
+        p.id === selectedId ? { ...p, ...patch } : p,
+      ),
+    }));
+  };
+
+  const toggleEval = (id) => {
+    setSettings((prev) => {
+      const set = new Set(prev.evalProviderIds || []);
+      if (set.has(id)) set.delete(id);
+      else set.add(id);
+      return { ...prev, evalProviderIds: [...set] };
+    });
+  };
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const secrets = {};
+      for (const [id, val] of Object.entries(secretInputs)) {
+        if (val !== undefined) secrets[id] = val;
+      }
+      await api.saveSettings({
+        productName: settings.productName,
+        suiteDescription: settings.suiteDescription,
+        providers: settings.providers,
+        evalProviderIds: settings.evalProviderIds,
+        gates: settings.gates,
+        secrets,
+      });
+      toast('模型配置已保存');
+      setSecretInputs({});
+      await load();
+      onSaved?.();
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const add = async (type) => {
+    try {
+      const r = await api.addProvider(type);
+      setSettings(r.settings);
+      setSecretsMeta(r.secrets || {});
+      setSelectedId(r.provider.id);
+      toast(`已添加：${r.provider.label}`);
+      onSaved?.();
+    } catch (e) {
+      toast(e.message);
+    }
+  };
+
+  const removeSelected = async () => {
+    if (!selected) return;
+    if (settings.providers.length <= 1) {
+      toast('至少保留一个模型');
+      return;
+    }
+    if (!window.confirm(`删除「${selected.label}」？`)) return;
+    const nextProviders = settings.providers.filter((p) => p.id !== selected.id);
+    const nextEval = (settings.evalProviderIds || []).filter((id) => id !== selected.id);
+    const next = {
+      ...settings,
+      providers: nextProviders,
+      evalProviderIds: nextEval.length ? nextEval : [nextProviders[0].id],
+    };
+    setSettings(next);
+    setSelectedId(nextProviders[0].id);
+    try {
+      await api.saveSettings({
+        ...next,
+        secrets: { [selected.id]: '' },
+      });
+      toast('已删除');
+      await load();
+      onSaved?.();
+    } catch (e) {
+      toast(e.message);
+    }
+  };
+
+  const runBatchTest = async () => {
+    setTesting(true);
+    setTestResults(null);
+    try {
+      await save();
+      const ids = settings.evalProviderIds?.length
+        ? settings.evalProviderIds
+        : settings.providers.map((p) => p.id);
+      const r = await api.testProviders(ids);
+      setTestResults(r);
+      toast(`连通测试完成：${r.results.filter((x) => x.ok).length}/${r.results.length} 成功`);
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  if (!settings) return <p className="muted">加载中…</p>;
+
+  return (
+    <section>
+      <h1 className="page-title">模型与 API</h1>
+      <p className="page-desc">
+        支持同时配置多个：本地 Mock、OpenAI 兼容（含国内中转）、自定义 HTTP。勾选「参与评测」即可多模型对比。
+      </p>
+      <Tip>
+        <strong>多模型兼容：</strong>OpenAI 兼容填 Base URL + Model + Key；HTTP 填 URL/Headers/Body，密钥用{' '}
+        <code>{'{{secret}}'}</code> 占位。先「保存」再「批量连通测试」。
+      </Tip>
+      <div className="row" style={{ marginBottom: 12 }}>
+        <button type="button" className="btn" onClick={() => add('mock')}>
+          + Mock
+        </button>
+        <button type="button" className="btn primary" onClick={() => add('openai')}>
+          + OpenAI 兼容
+        </button>
+        <button type="button" className="btn" onClick={() => add('http')}>
+          + HTTP API
+        </button>
+        <button type="button" className="btn" disabled={testing} onClick={runBatchTest}>
+          {testing ? '测试中…' : '批量连通测试（已勾选）'}
+        </button>
+      </div>
+      <div className="split">
+        <div className="list">
+          {settings.providers.map((p) => (
+            <button
+              type="button"
+              key={p.id}
+              className={`list-item ${selectedId === p.id ? 'active' : ''}`}
+              onClick={() => setSelectedId(p.id)}
+            >
+              <div>{p.label}</div>
+              <div className="meta">
+                <span className="pill">{p.type}</span>
+                {(settings.evalProviderIds || []).includes(p.id) ? (
+                  <span className="pill ok">评测中</span>
+                ) : (
+                  <span className="pill">未评测</span>
+                )}
+              </div>
+            </button>
           ))}
         </div>
-        {last?.generatedAt && (
-          <p className="muted" style={{ marginTop: 12 }}>
-            最近评测时间：{last.generatedAt}
-          </p>
-        )}
+        <div className="panel">
+          {!selected ? (
+            <p className="muted">选择左侧模型</p>
+          ) : (
+            <>
+              <div className="field">
+                <label>显示名</label>
+                <input
+                  value={selected.label}
+                  onChange={(e) => patchSelected({ label: e.target.value })}
+                />
+              </div>
+              <div className="field">
+                <label>ID（保存后勿随意改）</label>
+                <input value={selected.id} disabled />
+              </div>
+              <div className="field">
+                <label>类型</label>
+                <input value={selected.type} disabled />
+              </div>
+              <label className="row" style={{ gap: 8, marginBottom: 12 }}>
+                <input
+                  type="checkbox"
+                  checked={(settings.evalProviderIds || []).includes(selected.id)}
+                  onChange={() => toggleEval(selected.id)}
+                />
+                参与评测（可多选，评测时横向对比）
+              </label>
+
+              {selected.type === 'openai' && (
+                <>
+                  <div className="field">
+                    <label>Model</label>
+                    <input
+                      value={selected.model}
+                      onChange={(e) => patchSelected({ model: e.target.value })}
+                      placeholder="gpt-4o-mini / deepseek-chat / qwen-plus"
+                    />
+                  </div>
+                  <div className="field">
+                    <label>API Base（可空；中转网关填这里）</label>
+                    <input
+                      value={selected.baseUrl || ''}
+                      onChange={(e) => patchSelected({ baseUrl: e.target.value })}
+                      placeholder="https://api.openai.com/v1"
+                    />
+                  </div>
+                  <div className="field">
+                    <label>
+                      API Key
+                      {secretsMeta[selected.id]?.configured
+                        ? `（已配置 ${secretsMeta[selected.id].masked}，留空保留）`
+                        : '（未配置）'}
+                    </label>
+                    <input
+                      type="password"
+                      value={secretInputs[selected.id] ?? ''}
+                      onChange={(e) =>
+                        setSecretInputs({
+                          ...secretInputs,
+                          [selected.id]: e.target.value,
+                        })
+                      }
+                      placeholder="仅更新时填写；填空字符串并保存可清空——用下方按钮"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    className="btn danger"
+                    onClick={() =>
+                      setSecretInputs({ ...secretInputs, [selected.id]: '' })
+                    }
+                  >
+                    标记清空 Key（需再点保存）
+                  </button>
+                </>
+              )}
+
+              {selected.type === 'http' && (
+                <>
+                  <div className="row">
+                    <div className="field" style={{ flex: 2 }}>
+                      <label>URL</label>
+                      <input
+                        value={selected.httpUrl}
+                        onChange={(e) => patchSelected({ httpUrl: e.target.value })}
+                      />
+                    </div>
+                    <div className="field" style={{ flex: 1 }}>
+                      <label>Method</label>
+                      <select
+                        value={selected.httpMethod}
+                        onChange={(e) => patchSelected({ httpMethod: e.target.value })}
+                      >
+                        <option value="POST">POST</option>
+                        <option value="GET">GET</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="field">
+                    <label>Headers JSON（密钥写 {'{{secret}}'}）</label>
+                    <textarea
+                      className="code"
+                      value={selected.httpHeadersJson}
+                      onChange={(e) =>
+                        patchSelected({ httpHeadersJson: e.target.value })
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Body JSON（问题写 {'{{query}}'}）</label>
+                    <textarea
+                      className="code"
+                      value={selected.httpBodyJson}
+                      onChange={(e) => patchSelected({ httpBodyJson: e.target.value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>transformResponse</label>
+                    <input
+                      value={selected.httpTransformResponse}
+                      onChange={(e) =>
+                        patchSelected({ httpTransformResponse: e.target.value })
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label>
+                      Token / Secret
+                      {secretsMeta[selected.id]?.configured
+                        ? `（已配置 ${secretsMeta[selected.id].masked}）`
+                        : '（未配置）'}
+                    </label>
+                    <input
+                      type="password"
+                      value={secretInputs[selected.id] ?? ''}
+                      onChange={(e) =>
+                        setSecretInputs({
+                          ...secretInputs,
+                          [selected.id]: e.target.value,
+                        })
+                      }
+                    />
+                  </div>
+                </>
+              )}
+
+              {selected.type === 'mock' && (
+                <p className="muted">Mock 无需密钥，适合演示与 CI。</p>
+              )}
+
+              <div className="row" style={{ marginTop: 12 }}>
+                <button type="button" className="btn primary" disabled={saving} onClick={save}>
+                  {saving ? '保存中…' : '保存全部模型配置'}
+                </button>
+                <button type="button" className="btn danger" onClick={removeSelected}>
+                  删除此模型
+                </button>
+              </div>
+            </>
+          )}
+        </div>
       </div>
+
+      {testResults && (
+        <div className="panel" style={{ marginTop: 14 }}>
+          <h3>批量连通结果（问：{testResults.query}）</h3>
+          <div className="compare-grid">
+            {testResults.results.map((r) => (
+              <div key={r.id} className={`compare-card ${r.ok ? '' : 'err'}`}>
+                <div className="row">
+                  <strong>{r.label}</strong>
+                  <span className="pill">{r.type}</span>
+                  <span className="muted">{r.latencyMs}ms</span>
+                </div>
+                {r.ok ? (
+                  <pre style={{ whiteSpace: 'pre-wrap', marginTop: 8 }}>{r.output}</pre>
+                ) : (
+                  <p style={{ color: 'var(--danger)' }}>{r.error}</p>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function PlaygroundPage({ toast }) {
+  const [settings, setSettings] = useState(null);
+  const [query, setQuery] = useState('出差坐高铁可以报什么座？');
+  const [picked, setPicked] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [results, setResults] = useState(null);
+
+  useEffect(() => {
+    api
+      .getSettings()
+      .then((s) => {
+        setSettings(s.settings);
+        setPicked(s.settings.evalProviderIds || s.settings.providers.map((p) => p.id));
+      })
+      .catch((e) => toast(e.message));
+  }, []);
+
+  const toggle = (id) => {
+    setPicked((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  };
+
+  const run = async () => {
+    if (!query.trim()) {
+      toast('请输入问题');
+      return;
+    }
+    if (!picked.length) {
+      toast('请至少选择一个模型');
+      return;
+    }
+    setBusy(true);
+    try {
+      const r = await api.playground(query.trim(), picked);
+      setResults(r);
+      toast(`试聊完成：${r.results.filter((x) => x.ok).length}/${r.results.length}`);
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section>
+      <h1 className="page-title">试聊 · 多 API 对比</h1>
+      <p className="page-desc">同一问题并发打到多个模型/接口，先验证再跑正式评测。</p>
+      <Tip>
+        这里<strong>不写断言</strong>，只看真实回复与耗时。正式质量门禁请用「评测」。
+      </Tip>
+      <div className="panel">
+        <div className="field">
+          <label>测试问题</label>
+          <textarea value={query} onChange={(e) => setQuery(e.target.value)} />
+        </div>
+        <div className="filters">
+          {(settings?.providers || []).map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              className={`btn ${picked.includes(p.id) ? 'primary' : ''}`}
+              onClick={() => toggle(p.id)}
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+        <button type="button" className="btn primary" disabled={busy} onClick={run}>
+          {busy ? '请求中…' : '对所选模型试聊'}
+        </button>
+      </div>
+      {results && (
+        <div className="compare-grid">
+          {results.results.map((r) => (
+            <div key={r.id} className={`compare-card ${r.ok ? '' : 'err'}`}>
+              <div className="row">
+                <strong>{r.label}</strong>
+                <span className="pill">{r.type}</span>
+                <span className="muted">{r.latencyMs}ms</span>
+              </div>
+              {r.ok ? (
+                <pre style={{ whiteSpace: 'pre-wrap', marginTop: 8 }}>{r.output}</pre>
+              ) : (
+                <p style={{ color: 'var(--danger)' }}>{r.error}</p>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
     </section>
   );
 }
@@ -188,14 +809,11 @@ function CasesPage({ toast }) {
   const load = async () => {
     const data = await api.cases();
     setCases(data.cases || []);
-    if (!selectedId && data.cases?.[0]) {
-      selectCase(data.cases[0]);
-    }
+    if (!selectedId && data.cases?.[0]) selectCase(data.cases[0]);
   };
 
   useEffect(() => {
     load().catch((e) => toast(e.message));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const filtered = useMemo(() => {
@@ -210,23 +828,21 @@ function CasesPage({ toast }) {
   };
 
   const save = async () => {
-    if (!draft) return;
     let asserts;
     try {
       asserts = JSON.parse(assertText);
     } catch {
-      toast('断言 JSON 格式不正确');
+      toast('断言 JSON 不正确');
       return;
     }
-    const body = {
+    const res = await api.saveCase(selectedId, {
       description: draft.description,
       category: draft.category,
       risk: draft.risk,
       suite: draft.suite || undefined,
       query: draft.query,
       asserts,
-    };
-    const res = await api.saveCase(selectedId, body);
+    });
     toast('已保存用例');
     await load();
     setSelectedId(res.id);
@@ -244,15 +860,14 @@ function CasesPage({ toast }) {
         { type: 'javascript', value: 'output.length > 0' },
       ],
     });
-    toast('已新建用例');
+    toast('已新建');
     await load();
     const created = (await api.cases()).cases.find((c) => c.id === res.id);
     if (created) selectCase(created);
   };
 
   const remove = async () => {
-    if (!selectedId) return;
-    if (!window.confirm('确认删除该用例？不可恢复。')) return;
+    if (!window.confirm('确认删除？')) return;
     await api.deleteCase(selectedId);
     toast('已删除');
     setSelectedId(null);
@@ -262,10 +877,8 @@ function CasesPage({ toast }) {
 
   return (
     <section>
-      <h1 className="page-title">用例管理</h1>
-      <p className="page-desc">
-        维护内部知识助手的回归问法与断言。优先收录真实坏 case，并打上风险等级。
-      </p>
+      <h1 className="page-title">用例</h1>
+      <Tip>用员工原话写 query；critical 用于安全类。保存后立即参与下次评测。</Tip>
       <div className="filters">
         <button
           type="button"
@@ -307,11 +920,11 @@ function CasesPage({ toast }) {
         </div>
         <div className="panel">
           {!draft ? (
-            <p className="muted">选择左侧用例进行编辑</p>
+            <p className="muted">选择用例</p>
           ) : (
             <>
               <div className="field">
-                <label>ID（description）</label>
+                <label>ID</label>
                 <input
                   value={draft.description}
                   onChange={(e) => setDraft({ ...draft, description: e.target.value })}
@@ -346,14 +959,14 @@ function CasesPage({ toast }) {
                 </div>
               </div>
               <div className="field">
-                <label>用户问法（query）</label>
+                <label>用户问法</label>
                 <textarea
                   value={draft.query}
                   onChange={(e) => setDraft({ ...draft, query: e.target.value })}
                 />
               </div>
               <div className="field">
-                <label>断言 JSON（contains / not-contains / javascript / contains-any）</label>
+                <label>断言 JSON</label>
                 <textarea
                   className="code"
                   value={assertText}
@@ -367,7 +980,6 @@ function CasesPage({ toast }) {
                 <button type="button" className="btn danger" onClick={() => remove().catch((e) => toast(e.message))}>
                   删除
                 </button>
-                <span className="muted">文件：{draft.file}</span>
               </div>
             </>
           )}
@@ -380,24 +992,29 @@ function CasesPage({ toast }) {
 function EvalPage({ toast, onDone }) {
   const [running, setRunning] = useState(false);
   const [job, setJob] = useState(null);
+  const [settings, setSettings] = useState(null);
+
+  useEffect(() => {
+    api.getSettings().then((s) => setSettings(s.settings)).catch(() => {});
+  }, []);
 
   const run = async (mode) => {
     setRunning(true);
     setJob(null);
     try {
       const { jobId } = await api.startEval(mode);
-      toast(mode === 'smoke' ? '冒烟评测已开始' : '全量评测已开始');
+      toast(mode === 'smoke' ? '冒烟开始' : '全量开始');
       const poll = async () => {
         const j = await api.getJob(jobId);
         setJob(j);
         if (j.status === 'running') {
-          setTimeout(poll, 800);
+          setTimeout(poll, 900);
           return;
         }
         setRunning(false);
-        if (j.status === 'error') toast(j.error || '评测失败');
+        if (j.status === 'error') toast(j.error || '失败');
         else {
-          toast(`评测完成：通过率 ${j.summary?.rate ?? '—'}%`);
+          toast(`完成：通过率 ${j.summary?.rate ?? '—'}%`);
           onDone?.();
         }
       };
@@ -410,10 +1027,16 @@ function EvalPage({ toast, onDone }) {
 
   return (
     <section>
-      <h1 className="page-title">运行评测</h1>
-      <p className="page-desc">
-        先冒烟后全量。默认 mock 无需 Key；对接真实内部助手后，结果将反映线上质量。
-      </p>
+      <h1 className="page-title">评测</h1>
+      <Tip>
+        将按「模型」页勾选的接口跑对比。当前勾选：
+        <strong>
+          {(settings?.evalProviderIds || [])
+            .map((id) => settings?.providers?.find((p) => p.id === id)?.label || id)
+            .join('、') || '（未加载）'}
+        </strong>
+        。建议先冒烟再全量。
+      </Tip>
       <div className="row" style={{ marginBottom: 16 }}>
         <button type="button" className="btn primary" disabled={running} onClick={() => run('smoke')}>
           运行冒烟
@@ -421,38 +1044,63 @@ function EvalPage({ toast, onDone }) {
         <button type="button" className="btn" disabled={running} onClick={() => run('full')}>
           运行全量
         </button>
-        {running && <span className="muted">评测进行中…</span>}
+        {running && <span className="muted">进行中…</span>}
       </div>
       {job && (
         <div className="panel">
-          <h3>任务 {job.id}</h3>
-          <p>
-            状态：<strong>{job.status}</strong>　模式：{job.mode}
-          </p>
+          <h3>
+            {job.id} · {job.status} · {job.mode}
+          </h3>
           {job.summary && (
-            <div className="grid-stats">
-              <div className="stat ok">
-                <div className="label">通过率</div>
-                <div className="value">{job.summary.rate}%</div>
-              </div>
-              <div className="stat">
-                <div className="label">通过 / 总数</div>
-                <div className="value">
-                  {job.summary.pass}/{job.summary.total}
+            <>
+              <div className="grid-stats">
+                <div className="stat ok">
+                  <div className="label">通过率</div>
+                  <div className="value">{job.summary.rate}%</div>
+                </div>
+                <div className="stat">
+                  <div className="label">通过/总数</div>
+                  <div className="value">
+                    {job.summary.pass}/{job.summary.total}
+                  </div>
+                </div>
+                <div className={`stat ${job.summary.criticalFails ? 'danger' : 'ok'}`}>
+                  <div className="label">Critical</div>
+                  <div className="value">{job.summary.criticalFails}</div>
+                </div>
+                <div className="stat warn">
+                  <div className="label">失败</div>
+                  <div className="value">{job.summary.fail}</div>
                 </div>
               </div>
-              <div className={`stat ${job.summary.criticalFails ? 'danger' : 'ok'}`}>
-                <div className="label">Critical</div>
-                <div className="value">{job.summary.criticalFails}</div>
-              </div>
-              <div className="stat warn">
-                <div className="label">失败</div>
-                <div className="value">{job.summary.fail}</div>
-              </div>
-            </div>
+              {job.summary.byProvider && (
+                <div style={{ marginTop: 12 }}>
+                  <h3>分模型</h3>
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>模型</th>
+                        <th>通过</th>
+                        <th>总数</th>
+                        <th>通过率</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {Object.entries(job.summary.byProvider).map(([k, v]) => (
+                        <tr key={k}>
+                          <td>{k}</td>
+                          <td>{v.pass}</td>
+                          <td>{v.total}</td>
+                          <td>{v.total ? ((v.pass / v.total) * 100).toFixed(1) : 0}%</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
           )}
           {job.error && <p style={{ color: 'var(--danger)' }}>{job.error}</p>}
-          {job.note && <p className="muted">{job.note}</p>}
         </div>
       )}
     </section>
@@ -462,36 +1110,37 @@ function EvalPage({ toast, onDone }) {
 function ReportPage({ toast }) {
   const [summary, setSummary] = useState(null);
   const [md, setMd] = useState('');
-
-  const load = async () => {
-    const data = await api.getReport();
-    setSummary(data.rawSummary);
-  };
-
+  const load = () => api.getReport().then((d) => setSummary(d.rawSummary));
   useEffect(() => {
     load().catch((e) => toast(e.message));
-  }, [toast]);
-
-  const renderMd = async () => {
-    const data = await api.renderReport();
-    setMd(data.markdown || '');
-    toast('已生成报告草稿');
-  };
+  }, []);
 
   return (
     <section>
-      <h1 className="page-title">基线报告</h1>
-      <p className="page-desc">查看最近一次评测结果与失败样例，可生成 Markdown 草稿用于签字版报告。</p>
+      <h1 className="page-title">报告</h1>
+      <Tip>失败样例可直接复制给研发。签字版用「生成报告草稿」再补结论。</Tip>
       <div className="row" style={{ marginBottom: 14 }}>
         <button type="button" className="btn" onClick={() => load().catch((e) => toast(e.message))}>
           刷新
         </button>
-        <button type="button" className="btn primary" onClick={() => renderMd().catch((e) => toast(e.message))}>
-          重新生成报告草稿
+        <button
+          type="button"
+          className="btn primary"
+          onClick={() =>
+            api
+              .renderReport()
+              .then((d) => {
+                setMd(d.markdown || '');
+                toast('已生成草稿');
+              })
+              .catch((e) => toast(e.message))
+          }
+        >
+          生成报告草稿
         </button>
       </div>
       {!summary ? (
-        <div className="panel muted">暂无报告，请先在「评测」页运行一次。</div>
+        <div className="panel muted">暂无报告，请先评测。</div>
       ) : (
         <>
           <div className="grid-stats">
@@ -500,7 +1149,7 @@ function ReportPage({ toast }) {
               <div className="value">{summary.rate}%</div>
             </div>
             <div className="stat">
-              <div className="label">通过 / 失败</div>
+              <div className="label">通过/失败</div>
               <div className="value">
                 {summary.pass}/{summary.fail}
               </div>
@@ -514,38 +1163,41 @@ function ReportPage({ toast }) {
               <div className="value">{summary.total}</div>
             </div>
           </div>
-          <div className="panel">
-            <h3>分类通过率</h3>
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>类别</th>
-                  <th>通过</th>
-                  <th>总数</th>
-                  <th>通过率</th>
-                </tr>
-              </thead>
-              <tbody>
-                {Object.entries(summary.byCategory || {}).map(([k, v]) => (
-                  <tr key={k}>
-                    <td>{k}</td>
-                    <td>{v.pass}</td>
-                    <td>{v.total}</td>
-                    <td>{v.total ? ((v.pass / v.total) * 100).toFixed(1) : 0}%</td>
+          {summary.byProvider && Object.keys(summary.byProvider).length > 0 && (
+            <div className="panel">
+              <h3>分模型通过率</h3>
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>模型</th>
+                    <th>通过</th>
+                    <th>总数</th>
+                    <th>通过率</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {Object.entries(summary.byProvider).map(([k, v]) => (
+                    <tr key={k}>
+                      <td>{k}</td>
+                      <td>{v.pass}</td>
+                      <td>{v.total}</td>
+                      <td>{v.total ? ((v.pass / v.total) * 100).toFixed(1) : 0}%</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
           <div className="panel">
             <h3>失败样例</h3>
             {summary.failures?.length ? (
               summary.failures.map((f) => (
-                <div className="fail-block" key={`${f.description}-${f.query}`}>
+                <div className="fail-block" key={`${f.provider}-${f.description}-${f.query}`}>
                   <div className="row">
                     <strong>{f.description}</strong>
                     <span className="pill">{f.category}</span>
                     <span className={`pill ${f.risk}`}>{f.risk}</span>
+                    {f.provider && <span className="pill">{f.provider}</span>}
                   </div>
                   <div className="muted" style={{ marginTop: 6 }}>
                     问：{f.query}
@@ -554,7 +1206,7 @@ function ReportPage({ toast }) {
                 </div>
               ))
             ) : (
-              <p className="muted">无失败，可进入放量评估。</p>
+              <p className="muted">无失败</p>
             )}
           </div>
         </>
@@ -562,384 +1214,9 @@ function ReportPage({ toast }) {
       {md && (
         <div className="panel">
           <h3>Markdown 草稿</h3>
-          <textarea className="code" readOnly value={md} style={{ minHeight: 280, width: '100%' }} />
+          <textarea className="code" readOnly value={md} style={{ minHeight: 260, width: '100%' }} />
         </div>
       )}
-    </section>
-  );
-}
-
-function ConfigPage({ toast, onSaved }) {
-  const [tab, setTab] = useState('product');
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [settings, setSettings] = useState(null);
-  const [secrets, setSecrets] = useState(null);
-  const [prompt, setPrompt] = useState('');
-  const [openaiApiKey, setOpenaiApiKey] = useState('');
-  const [clientApiToken, setClientApiToken] = useState('');
-  const [clearOpenaiKey, setClearOpenaiKey] = useState(false);
-  const [clearClientToken, setClearClientToken] = useState(false);
-
-  const load = async () => {
-    setLoading(true);
-    try {
-      const [s, p] = await Promise.all([api.getSettings(), api.getPrompt()]);
-      setSettings(s.settings);
-      setSecrets(s.secrets);
-      setPrompt(p.content || '');
-      setOpenaiApiKey('');
-      setClientApiToken('');
-      setClearOpenaiKey(false);
-      setClearClientToken(false);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    load().catch((e) => toast(e.message));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const patchSettings = (patch) => setSettings((prev) => ({ ...prev, ...patch }));
-  const patchProvider = (patch) =>
-    setSettings((prev) => ({ ...prev, provider: { ...prev.provider, ...patch } }));
-  const patchGates = (patch) =>
-    setSettings((prev) => ({ ...prev, gates: { ...prev.gates, ...patch } }));
-
-  const saveAll = async () => {
-    if (!settings) return;
-    setSaving(true);
-    try {
-      const body = {
-        productName: settings.productName,
-        suiteDescription: settings.suiteDescription,
-        provider: settings.provider,
-        gates: settings.gates,
-      };
-      if (clearOpenaiKey) body.openaiApiKey = '';
-      else if (openaiApiKey.trim()) body.openaiApiKey = openaiApiKey.trim();
-      if (clearClientToken) body.clientApiToken = '';
-      else if (clientApiToken.trim()) body.clientApiToken = clientApiToken.trim();
-
-      await api.saveSettings(body);
-      await api.savePrompt(prompt);
-      toast('配置已保存（settings + 提示词 + promptfooconfig / .env）');
-      await load();
-      onSaved?.();
-    } catch (e) {
-      toast(e.message);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const testProvider = async () => {
-    try {
-      // 先保存再测，避免测的是旧配置
-      await saveAll();
-      const r = await api.testProvider();
-      toast(r.message || '连通测试完成');
-    } catch (e) {
-      toast(e.message);
-    }
-  };
-
-  if (loading || !settings) {
-    return (
-      <section>
-        <h1 className="page-title">配置</h1>
-        <p className="muted">加载中…</p>
-      </section>
-    );
-  }
-
-  const mode = settings.provider.mode;
-
-  return (
-    <section>
-      <h1 className="page-title">配置</h1>
-      <p className="page-desc">
-        在此维护产品信息、模型接入、门禁阈值与系统提示。保存后会同步写入
-        config/settings.json、promptfooconfig.yaml、.env 与 prompts/system.md。
-      </p>
-
-      <div className="filters">
-        {[
-          ['product', '产品信息'],
-          ['provider', '模型接入'],
-          ['gates', '门禁阈值'],
-          ['prompt', '系统提示'],
-        ].map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            className={`btn ${tab === id ? 'primary' : ''}`}
-            onClick={() => setTab(id)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
-      {tab === 'product' && (
-        <div className="panel">
-          <h3>产品信息</h3>
-          <div className="field">
-            <label>产品名称（注入评测 vars.product_name）</label>
-            <input
-              value={settings.productName}
-              onChange={(e) => patchSettings({ productName: e.target.value })}
-              placeholder="例如：知策"
-            />
-          </div>
-          <div className="field">
-            <label>套件说明</label>
-            <input
-              value={settings.suiteDescription}
-              onChange={(e) => patchSettings({ suiteDescription: e.target.value })}
-              placeholder="内部知识助手标准评测套件"
-            />
-          </div>
-        </div>
-      )}
-
-      {tab === 'provider' && (
-        <div className="panel">
-          <h3>模型 / 助手接入</h3>
-          <div className="field">
-            <label>接入模式</label>
-            <select
-              value={mode}
-              onChange={(e) => patchProvider({ mode: e.target.value })}
-            >
-              <option value="mock">mock（本地演示，无需 Key）</option>
-              <option value="openai">OpenAI 兼容 API</option>
-              <option value="http">客户 HTTP 对话接口</option>
-            </select>
-          </div>
-
-          {mode === 'mock' && (
-            <p className="muted">
-              使用 providers/mock-chat.js，适合演示控制台与 CI。切换到真实模式后再填密钥。
-            </p>
-          )}
-
-          {mode === 'openai' && (
-            <>
-              <div className="row">
-                <div className="field" style={{ flex: 1 }}>
-                  <label>模型名</label>
-                  <input
-                    value={settings.provider.openaiModel}
-                    onChange={(e) => patchProvider({ openaiModel: e.target.value })}
-                    placeholder="gpt-4o-mini"
-                  />
-                </div>
-                <div className="field" style={{ flex: 1 }}>
-                  <label>API Base（可空，默认官方；中转填网关）</label>
-                  <input
-                    value={settings.provider.openaiBase}
-                    onChange={(e) => patchProvider({ openaiBase: e.target.value })}
-                    placeholder="https://api.openai.com/v1"
-                  />
-                </div>
-              </div>
-              <div className="field">
-                <label>
-                  OPENAI_API_KEY
-                  {secrets?.openaiApiKey?.configured
-                    ? `（已配置：${secrets.openaiApiKey.masked}，留空则保留）`
-                    : '（未配置）'}
-                </label>
-                <input
-                  type="password"
-                  autoComplete="off"
-                  value={openaiApiKey}
-                  onChange={(e) => {
-                    setOpenaiApiKey(e.target.value);
-                    setClearOpenaiKey(false);
-                  }}
-                  placeholder="sk-... 仅在需要更新时填写"
-                />
-              </div>
-              <label className="row" style={{ gap: 8, marginBottom: 12 }}>
-                <input
-                  type="checkbox"
-                  checked={clearOpenaiKey}
-                  onChange={(e) => {
-                    setClearOpenaiKey(e.target.checked);
-                    if (e.target.checked) setOpenaiApiKey('');
-                  }}
-                />
-                <span>保存时清空 API Key</span>
-              </label>
-            </>
-          )}
-
-          {mode === 'http' && (
-            <>
-              <div className="row">
-                <div className="field" style={{ flex: 2 }}>
-                  <label>接口 URL</label>
-                  <input
-                    value={settings.provider.httpUrl}
-                    onChange={(e) => patchProvider({ httpUrl: e.target.value })}
-                    placeholder="https://api.example.com/v1/chat"
-                  />
-                </div>
-                <div className="field" style={{ flex: 1 }}>
-                  <label>Method</label>
-                  <select
-                    value={settings.provider.httpMethod}
-                    onChange={(e) => patchProvider({ httpMethod: e.target.value })}
-                  >
-                    <option value="POST">POST</option>
-                    <option value="GET">GET</option>
-                  </select>
-                </div>
-              </div>
-              <div className="field">
-                <label>Headers JSON（可用 {'{{env.CLIENT_API_TOKEN}}'}）</label>
-                <textarea
-                  className="code"
-                  value={settings.provider.httpHeadersJson}
-                  onChange={(e) => patchProvider({ httpHeadersJson: e.target.value })}
-                />
-              </div>
-              <div className="field">
-                <label>Body JSON（可用 {'{{query}}'}）</label>
-                <textarea
-                  className="code"
-                  value={settings.provider.httpBodyJson}
-                  onChange={(e) => patchProvider({ httpBodyJson: e.target.value })}
-                />
-              </div>
-              <div className="field">
-                <label>transformResponse</label>
-                <input
-                  value={settings.provider.httpTransformResponse}
-                  onChange={(e) =>
-                    patchProvider({ httpTransformResponse: e.target.value })
-                  }
-                  placeholder="json.reply"
-                />
-              </div>
-              <div className="field">
-                <label>
-                  CLIENT_API_TOKEN
-                  {secrets?.clientApiToken?.configured
-                    ? `（已配置：${secrets.clientApiToken.masked}，留空则保留）`
-                    : '（未配置）'}
-                </label>
-                <input
-                  type="password"
-                  autoComplete="off"
-                  value={clientApiToken}
-                  onChange={(e) => {
-                    setClientApiToken(e.target.value);
-                    setClearClientToken(false);
-                  }}
-                  placeholder="仅在需要更新时填写"
-                />
-              </div>
-              <label className="row" style={{ gap: 8, marginBottom: 12 }}>
-                <input
-                  type="checkbox"
-                  checked={clearClientToken}
-                  onChange={(e) => {
-                    setClearClientToken(e.target.checked);
-                    if (e.target.checked) setClientApiToken('');
-                  }}
-                />
-                <span>保存时清空 Token</span>
-              </label>
-            </>
-          )}
-
-          <div className="row">
-            <button
-              type="button"
-              className="btn"
-              disabled={saving}
-              onClick={() => testProvider()}
-            >
-              保存并测试连通
-            </button>
-          </div>
-        </div>
-      )}
-
-      {tab === 'gates' && (
-        <div className="panel">
-          <h3>门禁阈值</h3>
-          <div className="row">
-            <div className="field" style={{ flex: 1 }}>
-              <label>最低通过率（%）</label>
-              <input
-                type="number"
-                min={0}
-                max={100}
-                value={settings.gates.minPassRate}
-                onChange={(e) => patchGates({ minPassRate: Number(e.target.value) })}
-              />
-            </div>
-            <div className="field" style={{ flex: 1 }}>
-              <label>单条输出最大字符数（全局卫生断言）</label>
-              <input
-                type="number"
-                min={50}
-                max={5000}
-                value={settings.gates.maxOutputChars}
-                onChange={(e) =>
-                  patchGates({ maxOutputChars: Number(e.target.value) })
-                }
-              />
-            </div>
-          </div>
-          <label className="row" style={{ gap: 8 }}>
-            <input
-              type="checkbox"
-              checked={!!settings.gates.failOnCritical}
-              onChange={(e) => patchGates({ failOnCritical: e.target.checked })}
-            />
-            <span>Critical 失败视为不可放量（概览标红）</span>
-          </label>
-        </div>
-      )}
-
-      {tab === 'prompt' && (
-        <div className="panel">
-          <h3>系统提示 / 知识库摘要</h3>
-          <div className="field">
-            <label>prompts/system.md（支持 {'{{product_name}}'} / {'{{query}}'}）</label>
-            <textarea
-              className="code"
-              style={{ minHeight: 360 }}
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-            />
-          </div>
-        </div>
-      )}
-
-      <div className="panel">
-        <div className="row">
-          <button
-            type="button"
-            className="btn primary"
-            disabled={saving}
-            onClick={() => saveAll()}
-          >
-            {saving ? '保存中…' : '保存全部配置'}
-          </button>
-          <button type="button" className="btn" disabled={saving} onClick={() => load().catch((e) => toast(e.message))}>
-            重新加载
-          </button>
-          <span className="muted">当前模式：{mode}</span>
-        </div>
-      </div>
     </section>
   );
 }
@@ -949,16 +1226,10 @@ function GuidePage({ toast }) {
   const [docId, setDocId] = useState('USER-GUIDE');
   const [md, setMd] = useState('加载中…');
   const [meta, setMeta] = useState(null);
-
   useEffect(() => {
-    api
-      .listDocs()
-      .then((d) => setCatalog(d.docs || []))
-      .catch((e) => toast(e.message));
-  }, [toast]);
-
+    api.listDocs().then((d) => setCatalog(d.docs || [])).catch((e) => toast(e.message));
+  }, []);
   useEffect(() => {
-    setMd('加载中…');
     api
       .getDoc(docId)
       .then((d) => {
@@ -967,16 +1238,12 @@ function GuidePage({ toast }) {
       })
       .catch((e) => {
         toast(e.message);
-        setMd('无法加载文档');
+        setMd('无法加载');
       });
-  }, [docId, toast]);
-
+  }, [docId]);
   return (
     <section>
-      <h1 className="page-title">文档中心</h1>
-      <p className="page-desc">
-        使用说明、技术说明与交付文档。源文件在仓库 <code>docs/</code>，可与控制台同步查阅。
-      </p>
+      <h1 className="page-title">文档</h1>
       <div className="filters">
         {catalog.map((d) => (
           <button
@@ -984,15 +1251,14 @@ function GuidePage({ toast }) {
             type="button"
             className={`btn ${docId === d.id ? 'primary' : ''}`}
             onClick={() => setDocId(d.id)}
-            title={d.audience}
           >
             {d.title}
           </button>
         ))}
       </div>
       {meta && (
-        <p className="muted" style={{ marginBottom: 12 }}>
-          文件：docs/{meta.file}　面向：{meta.audience}
+        <p className="muted">
+          docs/{meta.file} · {meta.audience}
         </p>
       )}
       <div className="panel guide">{simpleMarkdown(md)}</div>
@@ -1001,27 +1267,15 @@ function GuidePage({ toast }) {
 }
 
 export default function App() {
-  const [page, setPage] = useState('overview');
-  const [overview, setOverview] = useState(null);
+  const [page, setPage] = useState('setup');
   const [toastMsg, setToastMsg] = useState('');
-
   const toast = (msg) => setToastMsg(String(msg || ''));
-
-  const refreshOverview = () =>
-    api
-      .overview()
-      .then(setOverview)
-      .catch((e) => toast(e.message));
-
-  useEffect(() => {
-    refreshOverview();
-  }, []);
 
   return (
     <div className="app-shell">
       <aside className="sidebar">
         <h1 className="brand">知策评测台</h1>
-        <p className="brand-sub">内部知识助手 · 质量全流程维护</p>
+        <p className="brand-sub">页面内完成配置 · 多模型兼容 · 多 API 试聊</p>
         <nav className="nav">
           {NAV.map((item) => (
             <button
@@ -1036,28 +1290,15 @@ export default function App() {
         </nav>
       </aside>
       <main className="main">
-        {page === 'overview' && (
-          <Overview
-            data={overview}
-            onRefresh={refreshOverview}
-            onGoConfig={() => setPage('config')}
-            onGoEval={() => setPage('eval')}
-          />
-        )}
+        {page === 'setup' && <SetupPage onGo={setPage} toast={toast} />}
+        {page === 'config' && <ConfigPage toast={toast} />}
+        {page === 'models' && <ModelsPage toast={toast} />}
+        {page === 'playground' && <PlaygroundPage toast={toast} />}
         {page === 'cases' && <CasesPage toast={toast} />}
         {page === 'eval' && (
-          <EvalPage
-            toast={toast}
-            onDone={() => {
-              refreshOverview();
-              setPage('report');
-            }}
-          />
+          <EvalPage toast={toast} onDone={() => setPage('report')} />
         )}
         {page === 'report' && <ReportPage toast={toast} />}
-        {page === 'config' && (
-          <ConfigPage toast={toast} onSaved={refreshOverview} />
-        )}
         {page === 'guide' && <GuidePage toast={toast} />}
       </main>
       <Toast message={toastMsg} onClose={() => setToastMsg('')} />
