@@ -14,10 +14,23 @@
       "httpHeadersJson": "{\n  \"Authorization\": \"Bearer {{secret}}\",\n  \"Content-Type\": \"application/json\"\n}",
       "httpBodyJson": "{\n  \"message\": \"{{query}}\"\n}",
       "httpTransformResponse": "json.reply"
+    },
+    {
+      "id": "local-qwen3b",
+      "label": "本地 Qwen2.5-3B",
+      "type": "openai",
+      "enabled": true,
+      "model": "qwen2.5:3b",
+      "baseUrl": "http://127.0.0.1:8000/v1",
+      "httpUrl": "",
+      "httpMethod": "POST",
+      "httpHeadersJson": "{\n  \"Authorization\": \"Bearer {{secret}}\",\n  \"Content-Type\": \"application/json\"\n}",
+      "httpBodyJson": "{\n  \"message\": \"{{query}}\"\n}",
+      "httpTransformResponse": "json.reply"
     }
   ],
   "evalProviderIds": [
-    "mock-local"
+    "local-qwen3b"
   ],
   "gates": {
     "minPassRate": 90,

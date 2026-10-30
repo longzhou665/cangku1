@@ -7,3 +7,7 @@ reports/baseline-latest.md
 !reports/samples/
 console/dist/
 .DS_Store
+.venv-llm/
+models/*.gguf
+models/*.bin
+*.gguf

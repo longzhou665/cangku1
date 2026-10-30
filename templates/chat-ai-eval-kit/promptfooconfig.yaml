@@ -1,11 +1,14 @@
 # 由控制台自动生成，请在 UI 修改
-# 2026-10-30T07:44:53.917Z
+# 2026-10-30T08:36:01.106Z
 description: 知策（内部知识助手标准评测套件）
 prompts:
   - file://prompts/system.md
 providers:
-  - id: file://providers/mock-chat.js
-    label: 本地 Mock
+  - id: openai:chat:qwen2.5:3b
+    label: 本地 Qwen2.5-3B
+    config:
+      apiKeyEnvar: PROVIDER_KEY_LOCAL_QWEN3B
+      apiBaseUrl: http://127.0.0.1:8000/v1
 defaultTest:
   vars:
     product_name: 知策
