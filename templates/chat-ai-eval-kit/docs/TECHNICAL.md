@@ -212,6 +212,9 @@ Base：`http://127.0.0.1:8787`（`CONSOLE_PORT` 可改）
 | DELETE | `/api/cases/:id` | 删除 |
 | GET | `/api/prompt` | 读 `prompts/system.md` |
 | PUT | `/api/prompt` | body: `{ content }` |
+| GET | `/api/settings` | 读产品/Provider/门禁配置（密钥仅脱敏） |
+| PUT | `/api/settings` | 保存配置并同步 `settings.json`、`promptfooconfig.yaml`、`.env` |
+| POST | `/api/settings/test-provider` | 按当前模式测试 mock/OpenAI/HTTP 连通 |
 | GET | `/api/guide` | 操作说明 Markdown（兼容） |
 | GET | `/api/docs/:name` | 读 `docs/{name}.md`（白名单） |
 | GET | `/api/docs` | 文档目录列表 |

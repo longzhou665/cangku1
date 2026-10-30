@@ -32,6 +32,10 @@ export const api = {
   getPrompt: () => request('/api/prompt'),
   savePrompt: (content) =>
     request('/api/prompt', { method: 'PUT', body: JSON.stringify({ content }) }),
+  getSettings: () => request('/api/settings'),
+  saveSettings: (body) =>
+    request('/api/settings', { method: 'PUT', body: JSON.stringify(body) }),
+  testProvider: () => request('/api/settings/test-provider', { method: 'POST' }),
   getGuide: async () => {
     const res = await fetch('/api/guide');
     if (!res.ok) throw new Error('无法加载操作说明');

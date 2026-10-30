@@ -69,11 +69,18 @@ npm run console
 - 正式签字版请对照 `docs/04-baseline-report-template.md` 补结论与签字  
 - 可用「重新生成报告草稿」基于最新 `reports/latest-raw.json` 渲染 Markdown
 
-### 3.5 配置
+### 3.5 配置（可编辑入口）
 
-- **系统提示**：对应 `prompts/system.md`，含知识库摘要  
-- 修改后务必跑冒烟，再全量  
-- 真实 API 对接步骤见控制台内「切换真实助手」提示与根 README
+配置页现含四个子页，均可保存：
+
+| 子页 | 可改内容 |
+|------|----------|
+| 产品信息 | 产品名、套件说明 |
+| 模型接入 | mock / OpenAI 兼容 / HTTP；密钥、URL、Headers/Body |
+| 门禁阈值 | 最低通过率、输出长度、Critical 策略 |
+| 系统提示 | `prompts/system.md` 全文 |
+
+保存会同步 `config/settings.json`、`promptfooconfig.yaml`、`.env`。可用「保存并测试连通」。改完后务必冒烟再全量。
 
 ### 3.6 操作说明
 

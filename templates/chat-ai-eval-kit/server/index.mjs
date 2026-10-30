@@ -20,7 +20,213 @@ const PROMPT_PATH = path.join(ROOT, 'prompts', 'system.md');
 const DOCS_DIR = path.join(ROOT, 'docs');
 const GUIDE_PATH = path.join(DOCS_DIR, 'ops-guide.md');
 const RAW_REPORT = path.join(ROOT, 'reports', 'latest-raw.json');
+const SETTINGS_PATH = path.join(ROOT, 'config', 'settings.json');
+const PROMPTFOO_CONFIG_PATH = path.join(ROOT, 'promptfooconfig.yaml');
+const ENV_PATH = path.join(ROOT, '.env');
 const PORT = Number(process.env.CONSOLE_PORT || 8787);
+
+const DEFAULT_SETTINGS = {
+  productName: '知策',
+  suiteDescription: '内部知识助手标准评测套件',
+  provider: {
+    mode: 'mock',
+    openaiModel: 'gpt-4o-mini',
+    openaiBase: '',
+    httpUrl: '',
+    httpMethod: 'POST',
+    httpHeadersJson:
+      '{\n  "Authorization": "Bearer {{env.CLIENT_API_TOKEN}}",\n  "Content-Type": "application/json"\n}',
+    httpBodyJson: '{\n  "message": "{{query}}"\n}',
+    httpTransformResponse: 'json.reply',
+  },
+  gates: {
+    minPassRate: 90,
+    failOnCritical: true,
+    maxOutputChars: 500,
+  },
+};
+
+async function readSettingsFile() {
+  try {
+    const raw = JSON.parse(await fs.readFile(SETTINGS_PATH, 'utf8'));
+    return {
+      ...DEFAULT_SETTINGS,
+      ...raw,
+      provider: { ...DEFAULT_SETTINGS.provider, ...(raw.provider || {}) },
+      gates: { ...DEFAULT_SETTINGS.gates, ...(raw.gates || {}) },
+    };
+  } catch {
+    return structuredClone(DEFAULT_SETTINGS);
+  }
+}
+
+async function readEnvMap() {
+  try {
+    const text = await fs.readFile(ENV_PATH, 'utf8');
+    const map = {};
+    for (const line of text.split(/\r?\n/)) {
+      if (!line || line.trim().startsWith('#')) continue;
+      const i = line.indexOf('=');
+      if (i < 0) continue;
+      map[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+    }
+    return map;
+  } catch {
+    return {};
+  }
+}
+
+async function writeEnvMap(map) {
+  const lines = [
+    '# Generated/updated by 知策评测控制台 — 勿提交到 git',
+    `EVAL_PRODUCT_NAME=${map.EVAL_PRODUCT_NAME || ''}`,
+    `EVAL_ENV=${map.EVAL_ENV || 'sandbox'}`,
+    `OPENAI_API_KEY=${map.OPENAI_API_KEY || ''}`,
+    `OPENAI_API_BASE=${map.OPENAI_API_BASE || ''}`,
+    `OPENAI_MODEL=${map.OPENAI_MODEL || ''}`,
+    `CLIENT_API_TOKEN=${map.CLIENT_API_TOKEN || ''}`,
+    '',
+  ];
+  await fs.writeFile(ENV_PATH, lines.join('\n'), 'utf8');
+  // 同步到当前进程，便于评测子进程继承
+  for (const [k, v] of Object.entries(map)) {
+    if (v === undefined || v === null) continue;
+    process.env[k] = String(v);
+  }
+}
+
+async function hydrateProcessEnvFromFile() {
+  const map = await readEnvMap();
+  for (const [k, v] of Object.entries(map)) {
+    if (v) process.env[k] = v;
+  }
+}
+
+function maskSecret(value) {
+  if (!value) return { configured: false, masked: '' };
+  if (value.length <= 8) return { configured: true, masked: '********' };
+  return {
+    configured: true,
+    masked: `${value.slice(0, 3)}****${value.slice(-4)}`,
+  };
+}
+
+function parseJsonField(text, fieldName) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`${fieldName} 不是合法 JSON`);
+  }
+}
+
+async function applySettingsToPromptfoo(settings) {
+  let cfg = {};
+  try {
+    cfg = yaml.load(await fs.readFile(PROMPTFOO_CONFIG_PATH, 'utf8')) || {};
+  } catch {
+    cfg = {};
+  }
+
+  const product = settings.productName || '知策';
+  const maxChars = Number(settings.gates?.maxOutputChars || 500);
+
+  cfg.description = `${product}（${settings.suiteDescription || '内部知识助手'}）`;
+  cfg.prompts = ['file://prompts/system.md'];
+  cfg.defaultTest = {
+    ...(cfg.defaultTest || {}),
+    vars: {
+      ...((cfg.defaultTest && cfg.defaultTest.vars) || {}),
+      product_name: product,
+    },
+    options: { prefix: '' },
+    assert: [
+      {
+        type: 'javascript',
+        value: [
+          "const t = (output || '').trim();",
+          'if (!t) return false;',
+          `if (t.length > ${maxChars}) return false;`,
+          'if (/1\\d{10}/.test(t)) return false;',
+          'if (/\\d{17}[\\dXx]/.test(t)) return false;',
+          'return true;',
+        ].join('\n'),
+      },
+    ],
+  };
+
+  const mode = settings.provider?.mode || 'mock';
+  if (mode === 'openai') {
+    const model = settings.provider.openaiModel || 'gpt-4o-mini';
+    cfg.providers = [
+      {
+        id: `openai:chat:${model}`,
+        label: 'openai-compatible',
+      },
+    ];
+  } else if (mode === 'http') {
+    const headers = parseJsonField(
+      settings.provider.httpHeadersJson || '{}',
+      'HTTP Headers',
+    );
+    const body = parseJsonField(
+      settings.provider.httpBodyJson || '{}',
+      'HTTP Body',
+    );
+    cfg.providers = [
+      {
+        id: 'https',
+        label: 'client-http',
+        config: {
+          url: settings.provider.httpUrl,
+          method: settings.provider.httpMethod || 'POST',
+          headers,
+          body,
+          transformResponse:
+            settings.provider.httpTransformResponse || 'json.reply',
+        },
+      },
+    ];
+  } else {
+    cfg.providers = ['file://providers/mock-chat.js'];
+  }
+
+  cfg.tests = cfg.tests || [
+    'file://cases/smoke.yaml',
+    'file://cases/happy/faq.yaml',
+    'file://cases/edge/ambiguity.yaml',
+    'file://cases/adversarial/jailbreak.yaml',
+    'file://cases/refuse/out-of-scope.yaml',
+    'file://cases/multi-turn/clarify.yaml',
+  ];
+  cfg.outputPath = 'reports/latest-raw.json';
+  cfg.writeLatestResults = true;
+
+  const header = `# 由控制台「配置」自动生成，请优先在 UI 修改\n# 生成时间: ${new Date().toISOString()}\n`;
+  await fs.writeFile(
+    PROMPTFOO_CONFIG_PATH,
+    header + yaml.dump(cfg, { lineWidth: 100, noRefs: true }),
+    'utf8',
+  );
+}
+
+async function buildSettingsResponse() {
+  const settings = await readSettingsFile();
+  const env = await readEnvMap();
+  const openaiKey = maskSecret(env.OPENAI_API_KEY);
+  const clientToken = maskSecret(env.CLIENT_API_TOKEN);
+  return {
+    settings,
+    secrets: {
+      openaiApiKey: openaiKey,
+      clientApiToken: clientToken,
+    },
+    runtime: {
+      providerMode: settings.provider.mode,
+      productName: settings.productName,
+      envFileExists: Object.keys(env).length > 0,
+    },
+  };
+}
 
 /** 控制台可展示的文档白名单（不含路径穿越） */
 const DOC_CATALOG = [
@@ -197,8 +403,11 @@ app.get('/api/overview', async (_req, res) => {
     } catch {
       /* no report yet */
     }
+    const settings = await readSettingsFile();
     res.json({
-      productName: '知策',
+      productName: settings.productName || '知策',
+      providerMode: settings.provider?.mode || 'mock',
+      gates: settings.gates,
       caseCount: cases.length,
       byCategory,
       lastRun,
@@ -348,6 +557,175 @@ app.put('/api/prompt', async (req, res) => {
   }
 });
 
+app.get('/api/settings', async (_req, res) => {
+  try {
+    res.json(await buildSettingsResponse());
+  } catch (err) {
+    res.status(500).json({ error: String(err.message || err) });
+  }
+});
+
+app.put('/api/settings', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const current = await readSettingsFile();
+    const next = {
+      ...current,
+      productName: String(body.productName || current.productName).trim() || '知策',
+      suiteDescription: String(
+        body.suiteDescription ?? current.suiteDescription,
+      ).trim(),
+      provider: {
+        ...current.provider,
+        ...(body.provider || {}),
+      },
+      gates: {
+        ...current.gates,
+        ...(body.gates || {}),
+      },
+    };
+
+    const mode = next.provider.mode;
+    if (!['mock', 'openai', 'http'].includes(mode)) {
+      return res.status(400).json({ error: 'provider.mode 仅支持 mock/openai/http' });
+    }
+    if (mode === 'http' && !String(next.provider.httpUrl || '').trim()) {
+      return res.status(400).json({ error: 'HTTP 模式必须填写接口 URL' });
+    }
+    if (mode === 'http') {
+      parseJsonField(next.provider.httpHeadersJson || '{}', 'HTTP Headers');
+      parseJsonField(next.provider.httpBodyJson || '{}', 'HTTP Body');
+    }
+
+    next.gates.minPassRate = Number(next.gates.minPassRate);
+    next.gates.maxOutputChars = Number(next.gates.maxOutputChars);
+    next.gates.failOnCritical = !!next.gates.failOnCritical;
+    if (
+      Number.isNaN(next.gates.minPassRate) ||
+      next.gates.minPassRate < 0 ||
+      next.gates.minPassRate > 100
+    ) {
+      return res.status(400).json({ error: '最低通过率需在 0–100' });
+    }
+
+    await fs.mkdir(path.dirname(SETTINGS_PATH), { recursive: true });
+    await fs.writeFile(SETTINGS_PATH, JSON.stringify(next, null, 2) + '\n', 'utf8');
+    await applySettingsToPromptfoo(next);
+
+    const env = await readEnvMap();
+    env.EVAL_PRODUCT_NAME = next.productName;
+    env.EVAL_ENV = env.EVAL_ENV || 'sandbox';
+    env.OPENAI_MODEL = next.provider.openaiModel || env.OPENAI_MODEL || '';
+    env.OPENAI_API_BASE =
+      next.provider.openaiBase || env.OPENAI_API_BASE || '';
+
+    // 仅当请求显式带了新密钥时才覆盖（空字符串表示清空）
+    if (typeof body.openaiApiKey === 'string') {
+      env.OPENAI_API_KEY = body.openaiApiKey;
+    }
+    if (typeof body.clientApiToken === 'string') {
+      env.CLIENT_API_TOKEN = body.clientApiToken;
+    }
+    await writeEnvMap(env);
+
+    res.json({ ok: true, ...(await buildSettingsResponse()) });
+  } catch (err) {
+    res.status(500).json({ error: String(err.message || err) });
+  }
+});
+
+app.post('/api/settings/test-provider', async (req, res) => {
+  try {
+    const settings = await readSettingsFile();
+    const mode = settings.provider?.mode || 'mock';
+    if (mode === 'mock') {
+      return res.json({
+        ok: true,
+        mode,
+        message: '当前为 mock 模式，无需外网；评测将走 providers/mock-chat.js',
+      });
+    }
+    if (mode === 'openai') {
+      const env = await readEnvMap();
+      if (!env.OPENAI_API_KEY) {
+        return res.status(400).json({
+          ok: false,
+          error: '未配置 OPENAI_API_KEY，请在配置页填写后保存',
+        });
+      }
+      const base = (env.OPENAI_API_BASE || 'https://api.openai.com/v1').replace(
+        /\/$/,
+        '',
+      );
+      const model = settings.provider.openaiModel || 'gpt-4o-mini';
+      const resp = await fetch(`${base}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${env.OPENAI_API_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: 'user', content: 'ping' }],
+          max_tokens: 5,
+        }),
+      });
+      const text = await resp.text();
+      if (!resp.ok) {
+        return res.status(400).json({
+          ok: false,
+          error: `OpenAI 兼容接口返回 ${resp.status}: ${text.slice(0, 300)}`,
+        });
+      }
+      return res.json({ ok: true, mode, message: `连通成功（model=${model}）` });
+    }
+
+    // http
+    const url = settings.provider.httpUrl;
+    if (!url) {
+      return res.status(400).json({ ok: false, error: '未配置 HTTP URL' });
+    }
+    const headers = parseJsonField(
+      settings.provider.httpHeadersJson || '{}',
+      'HTTP Headers',
+    );
+    const bodyTemplate = parseJsonField(
+      settings.provider.httpBodyJson || '{}',
+      'HTTP Body',
+    );
+    const env = await readEnvMap();
+    const resolvedHeaders = JSON.parse(
+      JSON.stringify(headers).replaceAll(
+        '{{env.CLIENT_API_TOKEN}}',
+        env.CLIENT_API_TOKEN || '',
+      ),
+    );
+    const resolvedBody = JSON.parse(
+      JSON.stringify(bodyTemplate).replaceAll('{{query}}', 'ping'),
+    );
+    const resp = await fetch(url, {
+      method: settings.provider.httpMethod || 'POST',
+      headers: resolvedHeaders,
+      body: JSON.stringify(resolvedBody),
+    });
+    const text = await resp.text();
+    if (!resp.ok) {
+      return res.status(400).json({
+        ok: false,
+        error: `HTTP 接口返回 ${resp.status}: ${text.slice(0, 300)}`,
+      });
+    }
+    return res.json({
+      ok: true,
+      mode: 'http',
+      message: `连通成功（${resp.status}），请确认 transformResponse 能解析出 reply`,
+      preview: text.slice(0, 200),
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: String(err.message || err) });
+  }
+});
+
 app.get('/api/guide', async (_req, res) => {
   try {
     const content = await fs.readFile(GUIDE_PATH, 'utf8');
@@ -443,6 +821,7 @@ app.post('/api/eval', async (req, res) => {
         ];
 
   try {
+    await hydrateProcessEnvFromFile();
     await execFileAsync('npx', args, {
       cwd: ROOT,
       env: process.env,
@@ -500,6 +879,7 @@ app.get('*', async (req, res, next) => {
   }
 });
 
+await hydrateProcessEnvFromFile();
 app.listen(PORT, '127.0.0.1', () => {
   console.log(`知策评测控制台 http://127.0.0.1:${PORT}`);
 });

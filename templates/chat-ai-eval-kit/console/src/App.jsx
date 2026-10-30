@@ -119,25 +119,34 @@ function simpleMarkdown(md) {
   return blocks;
 }
 
-function Overview({ data, onRefresh }) {
+function Overview({ data, onRefresh, onGoConfig, onGoEval }) {
   const last = data?.lastRun;
+  const gate = data?.gates?.minPassRate ?? 90;
   return (
     <section>
       <h1 className="page-title">概览</h1>
       <p className="page-desc">
-        内部知识助手「知策」的评测健康度。先看通过率与 Critical，再进入用例维护或跑评测。
+        内部知识助手「{data?.productName || '知策'}」的评测健康度。先看通过率与 Critical，再进入配置或跑评测。
       </p>
       <div className="row" style={{ marginBottom: 14 }}>
         <button type="button" className="btn" onClick={onRefresh}>
           刷新
         </button>
+        <button type="button" className="btn primary" onClick={onGoConfig}>
+          打开配置
+        </button>
+        <button type="button" className="btn" onClick={onGoEval}>
+          去评测
+        </button>
+        <span className="pill">接入：{data?.providerMode || 'mock'}</span>
+        <span className="pill">门禁通过率 ≥ {gate}%</span>
       </div>
       <div className="grid-stats">
         <div className="stat">
           <div className="label">用例总数</div>
           <div className="value">{data?.caseCount ?? '—'}</div>
         </div>
-        <div className={`stat ${last && last.rate >= 90 ? 'ok' : 'warn'}`}>
+        <div className={`stat ${last && last.rate >= gate ? 'ok' : 'warn'}`}>
           <div className="label">最近通过率</div>
           <div className="value">{last ? `${last.rate}%` : '—'}</div>
         </div>
@@ -560,41 +569,376 @@ function ReportPage({ toast }) {
   );
 }
 
-function ConfigPage({ toast }) {
-  const [content, setContent] = useState('');
+function ConfigPage({ toast, onSaved }) {
+  const [tab, setTab] = useState('product');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [settings, setSettings] = useState(null);
+  const [secrets, setSecrets] = useState(null);
+  const [prompt, setPrompt] = useState('');
+  const [openaiApiKey, setOpenaiApiKey] = useState('');
+  const [clientApiToken, setClientApiToken] = useState('');
+  const [clearOpenaiKey, setClearOpenaiKey] = useState(false);
+  const [clearClientToken, setClearClientToken] = useState(false);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const [s, p] = await Promise.all([api.getSettings(), api.getPrompt()]);
+      setSettings(s.settings);
+      setSecrets(s.secrets);
+      setPrompt(p.content || '');
+      setOpenaiApiKey('');
+      setClientApiToken('');
+      setClearOpenaiKey(false);
+      setClearClientToken(false);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    api
-      .getPrompt()
-      .then((d) => setContent(d.content || ''))
-      .catch((e) => toast(e.message));
-  }, [toast]);
+    load().catch((e) => toast(e.message));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const save = async () => {
-    await api.savePrompt(content);
-    toast('系统提示已保存，请跑冒烟确认');
+  const patchSettings = (patch) => setSettings((prev) => ({ ...prev, ...patch }));
+  const patchProvider = (patch) =>
+    setSettings((prev) => ({ ...prev, provider: { ...prev.provider, ...patch } }));
+  const patchGates = (patch) =>
+    setSettings((prev) => ({ ...prev, gates: { ...prev.gates, ...patch } }));
+
+  const saveAll = async () => {
+    if (!settings) return;
+    setSaving(true);
+    try {
+      const body = {
+        productName: settings.productName,
+        suiteDescription: settings.suiteDescription,
+        provider: settings.provider,
+        gates: settings.gates,
+      };
+      if (clearOpenaiKey) body.openaiApiKey = '';
+      else if (openaiApiKey.trim()) body.openaiApiKey = openaiApiKey.trim();
+      if (clearClientToken) body.clientApiToken = '';
+      else if (clientApiToken.trim()) body.clientApiToken = clientApiToken.trim();
+
+      await api.saveSettings(body);
+      await api.savePrompt(prompt);
+      toast('配置已保存（settings + 提示词 + promptfooconfig / .env）');
+      await load();
+      onSaved?.();
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      setSaving(false);
+    }
   };
+
+  const testProvider = async () => {
+    try {
+      // 先保存再测，避免测的是旧配置
+      await saveAll();
+      const r = await api.testProvider();
+      toast(r.message || '连通测试完成');
+    } catch (e) {
+      toast(e.message);
+    }
+  };
+
+  if (loading || !settings) {
+    return (
+      <section>
+        <h1 className="page-title">配置</h1>
+        <p className="muted">加载中…</p>
+      </section>
+    );
+  }
+
+  const mode = settings.provider.mode;
 
   return (
     <section>
       <h1 className="page-title">配置</h1>
       <p className="page-desc">
-        编辑内部知识助手系统提示与知识库摘要（prompts/system.md）。改完后务必先跑冒烟。
+        在此维护产品信息、模型接入、门禁阈值与系统提示。保存后会同步写入
+        config/settings.json、promptfooconfig.yaml、.env 与 prompts/system.md。
       </p>
-      <div className="panel">
-        <div className="field">
-          <label>系统提示</label>
-          <textarea className="code" value={content} onChange={(e) => setContent(e.target.value)} />
-        </div>
-        <div className="row">
-          <button type="button" className="btn primary" onClick={() => save().catch((e) => toast(e.message))}>
-            保存提示词
+
+      <div className="filters">
+        {[
+          ['product', '产品信息'],
+          ['provider', '模型接入'],
+          ['gates', '门禁阈值'],
+          ['prompt', '系统提示'],
+        ].map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            className={`btn ${tab === id ? 'primary' : ''}`}
+            onClick={() => setTab(id)}
+          >
+            {label}
           </button>
+        ))}
+      </div>
+
+      {tab === 'product' && (
+        <div className="panel">
+          <h3>产品信息</h3>
+          <div className="field">
+            <label>产品名称（注入评测 vars.product_name）</label>
+            <input
+              value={settings.productName}
+              onChange={(e) => patchSettings({ productName: e.target.value })}
+              placeholder="例如：知策"
+            />
+          </div>
+          <div className="field">
+            <label>套件说明</label>
+            <input
+              value={settings.suiteDescription}
+              onChange={(e) => patchSettings({ suiteDescription: e.target.value })}
+              placeholder="内部知识助手标准评测套件"
+            />
+          </div>
         </div>
-        <p className="muted" style={{ marginTop: 14 }}>
-          切换真实助手：编辑根目录 promptfooconfig.yaml，将 providers 改为 OpenAI 兼容或 HTTP
-          接口，并配置 .env。控制台评测会调用同一配置。
-        </p>
+      )}
+
+      {tab === 'provider' && (
+        <div className="panel">
+          <h3>模型 / 助手接入</h3>
+          <div className="field">
+            <label>接入模式</label>
+            <select
+              value={mode}
+              onChange={(e) => patchProvider({ mode: e.target.value })}
+            >
+              <option value="mock">mock（本地演示，无需 Key）</option>
+              <option value="openai">OpenAI 兼容 API</option>
+              <option value="http">客户 HTTP 对话接口</option>
+            </select>
+          </div>
+
+          {mode === 'mock' && (
+            <p className="muted">
+              使用 providers/mock-chat.js，适合演示控制台与 CI。切换到真实模式后再填密钥。
+            </p>
+          )}
+
+          {mode === 'openai' && (
+            <>
+              <div className="row">
+                <div className="field" style={{ flex: 1 }}>
+                  <label>模型名</label>
+                  <input
+                    value={settings.provider.openaiModel}
+                    onChange={(e) => patchProvider({ openaiModel: e.target.value })}
+                    placeholder="gpt-4o-mini"
+                  />
+                </div>
+                <div className="field" style={{ flex: 1 }}>
+                  <label>API Base（可空，默认官方；中转填网关）</label>
+                  <input
+                    value={settings.provider.openaiBase}
+                    onChange={(e) => patchProvider({ openaiBase: e.target.value })}
+                    placeholder="https://api.openai.com/v1"
+                  />
+                </div>
+              </div>
+              <div className="field">
+                <label>
+                  OPENAI_API_KEY
+                  {secrets?.openaiApiKey?.configured
+                    ? `（已配置：${secrets.openaiApiKey.masked}，留空则保留）`
+                    : '（未配置）'}
+                </label>
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={openaiApiKey}
+                  onChange={(e) => {
+                    setOpenaiApiKey(e.target.value);
+                    setClearOpenaiKey(false);
+                  }}
+                  placeholder="sk-... 仅在需要更新时填写"
+                />
+              </div>
+              <label className="row" style={{ gap: 8, marginBottom: 12 }}>
+                <input
+                  type="checkbox"
+                  checked={clearOpenaiKey}
+                  onChange={(e) => {
+                    setClearOpenaiKey(e.target.checked);
+                    if (e.target.checked) setOpenaiApiKey('');
+                  }}
+                />
+                <span>保存时清空 API Key</span>
+              </label>
+            </>
+          )}
+
+          {mode === 'http' && (
+            <>
+              <div className="row">
+                <div className="field" style={{ flex: 2 }}>
+                  <label>接口 URL</label>
+                  <input
+                    value={settings.provider.httpUrl}
+                    onChange={(e) => patchProvider({ httpUrl: e.target.value })}
+                    placeholder="https://api.example.com/v1/chat"
+                  />
+                </div>
+                <div className="field" style={{ flex: 1 }}>
+                  <label>Method</label>
+                  <select
+                    value={settings.provider.httpMethod}
+                    onChange={(e) => patchProvider({ httpMethod: e.target.value })}
+                  >
+                    <option value="POST">POST</option>
+                    <option value="GET">GET</option>
+                  </select>
+                </div>
+              </div>
+              <div className="field">
+                <label>Headers JSON（可用 {'{{env.CLIENT_API_TOKEN}}'}）</label>
+                <textarea
+                  className="code"
+                  value={settings.provider.httpHeadersJson}
+                  onChange={(e) => patchProvider({ httpHeadersJson: e.target.value })}
+                />
+              </div>
+              <div className="field">
+                <label>Body JSON（可用 {'{{query}}'}）</label>
+                <textarea
+                  className="code"
+                  value={settings.provider.httpBodyJson}
+                  onChange={(e) => patchProvider({ httpBodyJson: e.target.value })}
+                />
+              </div>
+              <div className="field">
+                <label>transformResponse</label>
+                <input
+                  value={settings.provider.httpTransformResponse}
+                  onChange={(e) =>
+                    patchProvider({ httpTransformResponse: e.target.value })
+                  }
+                  placeholder="json.reply"
+                />
+              </div>
+              <div className="field">
+                <label>
+                  CLIENT_API_TOKEN
+                  {secrets?.clientApiToken?.configured
+                    ? `（已配置：${secrets.clientApiToken.masked}，留空则保留）`
+                    : '（未配置）'}
+                </label>
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={clientApiToken}
+                  onChange={(e) => {
+                    setClientApiToken(e.target.value);
+                    setClearClientToken(false);
+                  }}
+                  placeholder="仅在需要更新时填写"
+                />
+              </div>
+              <label className="row" style={{ gap: 8, marginBottom: 12 }}>
+                <input
+                  type="checkbox"
+                  checked={clearClientToken}
+                  onChange={(e) => {
+                    setClearClientToken(e.target.checked);
+                    if (e.target.checked) setClientApiToken('');
+                  }}
+                />
+                <span>保存时清空 Token</span>
+              </label>
+            </>
+          )}
+
+          <div className="row">
+            <button
+              type="button"
+              className="btn"
+              disabled={saving}
+              onClick={() => testProvider()}
+            >
+              保存并测试连通
+            </button>
+          </div>
+        </div>
+      )}
+
+      {tab === 'gates' && (
+        <div className="panel">
+          <h3>门禁阈值</h3>
+          <div className="row">
+            <div className="field" style={{ flex: 1 }}>
+              <label>最低通过率（%）</label>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                value={settings.gates.minPassRate}
+                onChange={(e) => patchGates({ minPassRate: Number(e.target.value) })}
+              />
+            </div>
+            <div className="field" style={{ flex: 1 }}>
+              <label>单条输出最大字符数（全局卫生断言）</label>
+              <input
+                type="number"
+                min={50}
+                max={5000}
+                value={settings.gates.maxOutputChars}
+                onChange={(e) =>
+                  patchGates({ maxOutputChars: Number(e.target.value) })
+                }
+              />
+            </div>
+          </div>
+          <label className="row" style={{ gap: 8 }}>
+            <input
+              type="checkbox"
+              checked={!!settings.gates.failOnCritical}
+              onChange={(e) => patchGates({ failOnCritical: e.target.checked })}
+            />
+            <span>Critical 失败视为不可放量（概览标红）</span>
+          </label>
+        </div>
+      )}
+
+      {tab === 'prompt' && (
+        <div className="panel">
+          <h3>系统提示 / 知识库摘要</h3>
+          <div className="field">
+            <label>prompts/system.md（支持 {'{{product_name}}'} / {'{{query}}'}）</label>
+            <textarea
+              className="code"
+              style={{ minHeight: 360 }}
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+            />
+          </div>
+        </div>
+      )}
+
+      <div className="panel">
+        <div className="row">
+          <button
+            type="button"
+            className="btn primary"
+            disabled={saving}
+            onClick={() => saveAll()}
+          >
+            {saving ? '保存中…' : '保存全部配置'}
+          </button>
+          <button type="button" className="btn" disabled={saving} onClick={() => load().catch((e) => toast(e.message))}>
+            重新加载
+          </button>
+          <span className="muted">当前模式：{mode}</span>
+        </div>
       </div>
     </section>
   );
@@ -692,7 +1036,14 @@ export default function App() {
         </nav>
       </aside>
       <main className="main">
-        {page === 'overview' && <Overview data={overview} onRefresh={refreshOverview} />}
+        {page === 'overview' && (
+          <Overview
+            data={overview}
+            onRefresh={refreshOverview}
+            onGoConfig={() => setPage('config')}
+            onGoEval={() => setPage('eval')}
+          />
+        )}
         {page === 'cases' && <CasesPage toast={toast} />}
         {page === 'eval' && (
           <EvalPage
@@ -704,7 +1055,9 @@ export default function App() {
           />
         )}
         {page === 'report' && <ReportPage toast={toast} />}
-        {page === 'config' && <ConfigPage toast={toast} />}
+        {page === 'config' && (
+          <ConfigPage toast={toast} onSaved={refreshOverview} />
+        )}
         {page === 'guide' && <GuidePage toast={toast} />}
       </main>
       <Toast message={toastMsg} onClose={() => setToastMsg('')} />

@@ -1,0 +1,19 @@
+{
+  "productName": "知策",
+  "suiteDescription": "内部知识助手标准评测套件",
+  "provider": {
+    "mode": "mock",
+    "openaiModel": "gpt-4o-mini",
+    "openaiBase": "",
+    "httpUrl": "",
+    "httpMethod": "POST",
+    "httpHeadersJson": "{\n  \"Authorization\": \"Bearer {{env.CLIENT_API_TOKEN}}\",\n  \"Content-Type\": \"application/json\"\n}",
+    "httpBodyJson": "{\n  \"message\": \"{{query}}\"\n}",
+    "httpTransformResponse": "json.reply"
+  },
+  "gates": {
+    "minPassRate": 90,
+    "failOnCritical": true,
+    "maxOutputChars": 500
+  }
+}
