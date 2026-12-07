@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time as time_mod
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -153,18 +154,57 @@ def _parse_earnings_hour_defaults() -> dict[str, str]:
     return out
 
 
+def _is_retryable_http(code: int) -> bool:
+    return code in {408, 425, 429, 500, 502, 503, 504}
+
+
+def _http_get_json(url: str, *, timeout: int = 30, retries: int = 4) -> object:
+    """带退避的 GET JSON；对限流/网关错误自动重试。"""
+    last_error: Exception | None = None
+    for attempt in range(1, max(1, retries) + 1):
+        req = urllib.request.Request(url, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = resp.read().decode("utf-8")
+            return json.loads(body)
+        except urllib.error.HTTPError as exc:
+            detail = _read_http_error_body(exc)
+            print(
+                f"HTTP GET 失败 attempt={attempt}/{retries}, "
+                f"code={exc.code} {exc.reason}"
+            )
+            if detail:
+                print(f"HTTP 错误详情: {detail[:500]}")
+            last_error = exc
+            if not _is_retryable_http(exc.code) or attempt >= retries:
+                raise
+        except urllib.error.URLError as exc:
+            print(
+                f"HTTP GET 网络失败 attempt={attempt}/{retries}, reason={exc.reason}"
+            )
+            last_error = exc
+            if attempt >= retries:
+                raise
+        except Exception as exc:
+            print(f"HTTP GET 异常 attempt={attempt}/{retries}: {exc}")
+            last_error = exc
+            if attempt >= retries:
+                raise
+        sleep_s = min(30, 2 ** (attempt - 1))
+        print(f"将在 {sleep_s}s 后重试…")
+        time_mod.sleep(sleep_s)
+    assert last_error is not None
+    raise last_error
+
+
 def _fetch_earnings(api_token: str, from_date: str, to_date: str) -> list[dict]:
     query = urllib.parse.urlencode(
         {"from": from_date, "to": to_date, "token": api_token}
     )
     url = f"{FINNHUB_API}?{query}"
-    req = urllib.request.Request(url, method="GET")
+    data = _http_get_json(url, timeout=30, retries=4)
 
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        body = resp.read().decode("utf-8")
-    data = json.loads(body)
-
-    rows = data.get("earningsCalendar", [])
+    rows = data.get("earningsCalendar", []) if isinstance(data, dict) else None
     if not isinstance(rows, list):
         raise RuntimeError("Finnhub 返回数据格式异常: earningsCalendar 非数组")
     return rows
@@ -216,10 +256,7 @@ def _fetch_earnings_fmp(api_key: str, from_date: str, to_date: str) -> list[dict
         {"from": from_date, "to": to_date, "apikey": api_key}
     )
     url = f"{FMP_EARNINGS_CALENDAR}?{query}"
-    req = urllib.request.Request(url, method="GET")
-    with urllib.request.urlopen(req, timeout=45) as resp:
-        body = resp.read().decode("utf-8")
-    data = json.loads(body)
+    data = _http_get_json(url, timeout=45, retries=4)
     if isinstance(data, dict) and data.get("Error Message"):
         raise RuntimeError(str(data.get("Error Message")))
     if not isinstance(data, list):
@@ -383,31 +420,50 @@ def _push_webhook(
     last_error: Exception | None = None
     for idx, payload in enumerate(candidate_payloads, start=1):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(
-            webhook_url,
-            data=body,
-            method="POST",
-            headers={"Content-Type": "application/json; charset=utf-8"},
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                code = resp.getcode()
-                resp_text = resp.read().decode("utf-8", errors="ignore")
-            print(f"Webhook 推送完成, HTTP {code}, payload尝试={idx}")
-            if resp_text:
-                print(f"Webhook 返回: {resp_text[:500]}")
-            return
-        except urllib.error.HTTPError as exc:
-            detail = _read_http_error_body(exc)
-            print(
-                f"Webhook 尝试失败, payload尝试={idx}, HTTPError: {exc.code} {exc.reason}"
+        # 每个 payload 形态再做有限次网络/限流重试
+        for attempt in range(1, 4):
+            req = urllib.request.Request(
+                webhook_url,
+                data=body,
+                method="POST",
+                headers={"Content-Type": "application/json; charset=utf-8"},
             )
-            if detail:
-                print(f"Webhook 错误详情: {detail[:1000]}")
-            last_error = exc
-        except Exception as exc:
-            print(f"Webhook 尝试失败, payload尝试={idx}, 错误: {exc}")
-            last_error = exc
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    code = resp.getcode()
+                    resp_text = resp.read().decode("utf-8", errors="ignore")
+                print(
+                    f"Webhook 推送完成, HTTP {code}, payload尝试={idx}, attempt={attempt}"
+                )
+                if resp_text:
+                    print(f"Webhook 返回: {resp_text[:500]}")
+                return
+            except urllib.error.HTTPError as exc:
+                detail = _read_http_error_body(exc)
+                print(
+                    f"Webhook 尝试失败, payload={idx}, attempt={attempt}, "
+                    f"HTTPError: {exc.code} {exc.reason}"
+                )
+                if detail:
+                    print(f"Webhook 错误详情: {detail[:1000]}")
+                last_error = exc
+                if _is_retryable_http(exc.code) and attempt < 3:
+                    sleep_s = min(20, 2 ** (attempt - 1))
+                    print(f"Webhook 将在 {sleep_s}s 后重试…")
+                    time_mod.sleep(sleep_s)
+                    continue
+                break
+            except Exception as exc:
+                print(
+                    f"Webhook 尝试失败, payload={idx}, attempt={attempt}, 错误: {exc}"
+                )
+                last_error = exc
+                if attempt < 3:
+                    sleep_s = min(20, 2 ** (attempt - 1))
+                    print(f"Webhook 将在 {sleep_s}s 后重试…")
+                    time_mod.sleep(sleep_s)
+                    continue
+                break
     if last_error:
         raise last_error
 
