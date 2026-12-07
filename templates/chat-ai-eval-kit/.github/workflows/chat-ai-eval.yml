@@ -1,15 +1,7 @@
 name: chat-ai-eval
 
+# 套件内示例 workflow：默认仅手动触发
 on:
-  pull_request:
-    paths:
-      - "templates/chat-ai-eval-kit/**"
-      - ".github/workflows/chat-ai-eval.yml"
-  push:
-    branches: [main]
-    paths:
-      - "templates/chat-ai-eval-kit/**"
-      - ".github/workflows/chat-ai-eval.yml"
   workflow_dispatch:
 
 defaults:

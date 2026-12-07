@@ -1,15 +1,7 @@
 name: chat-ai-eval
 
+# 仅手动触发，避免 deliverable 分支每次 push 都跑评测占满 Actions
 on:
-  pull_request:
-    paths:
-      - "templates/chat-ai-eval-kit/**"
-      - ".github/workflows/chat-ai-eval.yml"
-  push:
-    branches: [main, "cursor/**"]
-    paths:
-      - "templates/chat-ai-eval-kit/**"
-      - ".github/workflows/chat-ai-eval.yml"
   workflow_dispatch:
 
 defaults:

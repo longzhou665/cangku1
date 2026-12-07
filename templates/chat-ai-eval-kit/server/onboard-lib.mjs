@@ -47,13 +47,10 @@ export function promptPresetContent(key, productName = '知策') {
 export const CI_WORKFLOW_STANDALONE = `name: zhice-eval-ci
 
 on:
+  workflow_dispatch:
   pull_request:
   push:
     branches: [main, master]
-  workflow_dispatch:
-  schedule:
-    # 每个工作日 09:00 UTC+8 ≈ 01:00 UTC
-    - cron: "0 1 * * 1-5"
 
 jobs:
   smoke-eval:

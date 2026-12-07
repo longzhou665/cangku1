@@ -532,7 +532,7 @@ function InspectInner({ toast }) {
         <h3>一键 CI</h3>
         <p className="muted">
           写入 <code>.github/workflows/zhice-eval-ci.yml</code>
-          （含 PR/推送/工作日定时）。
+          （手动/PR/推送 main；默认不含定时，避免占满 Actions）。
         </p>
         <div className="row">
           <button
