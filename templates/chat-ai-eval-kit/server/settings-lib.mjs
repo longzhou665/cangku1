@@ -2,10 +2,16 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import yaml from 'js-yaml';
+import {
+  createPipelineLib,
+  DEFAULT_PIPELINE,
+  PIPELINE_PRESETS,
+} from './pipeline-lib.mjs';
 
 const require = createRequire(import.meta.url);
 
 export function createSettingsLib(ROOT) {
+  const P = createPipelineLib(ROOT);
   const SETTINGS_PATH = path.join(ROOT, 'config', 'settings.json');
   const PROMPTFOO_CONFIG_PATH = path.join(ROOT, 'promptfooconfig.yaml');
   const ENV_PATH = path.join(ROOT, '.env');
@@ -17,6 +23,39 @@ export function createSettingsLib(ROOT) {
       '{\n  "Authorization": "Bearer {{secret}}",\n  "Content-Type": "application/json"\n}',
     httpBodyJson: '{\n  "message": "{{query}}"\n}',
     httpTransformResponse: 'json.reply',
+  };
+
+  const INFERENCE_PRESETS = {
+    strict: {
+      label: '严谨制度',
+      tip: '少发挥、更稳，适合制度问答与验收',
+      temperature: 0.1,
+      top_p: 0.8,
+      max_tokens: 350,
+      repeat_penalty: 1.15,
+      frequency_penalty: 0.2,
+      presence_penalty: 0,
+    },
+    balanced: {
+      label: '均衡推荐',
+      tip: '大多数内部助手场景的默认选择',
+      temperature: 0.3,
+      top_p: 0.9,
+      max_tokens: 400,
+      repeat_penalty: 1.1,
+      frequency_penalty: 0,
+      presence_penalty: 0,
+    },
+    creative: {
+      label: '更灵活',
+      tip: '表达更活，但可能多说；调试话术时用',
+      temperature: 0.7,
+      top_p: 0.95,
+      max_tokens: 500,
+      repeat_penalty: 1.05,
+      frequency_penalty: 0,
+      presence_penalty: 0.1,
+    },
   };
 
   const DEFAULT_SETTINGS = {
@@ -40,6 +79,25 @@ export function createSettingsLib(ROOT) {
       failOnCritical: true,
       maxOutputChars: 500,
     },
+    inference: {
+      preset: 'balanced',
+      ...INFERENCE_PRESETS.balanced,
+      n_ctx: 4096,
+      n_threads: 6,
+    },
+    tuning: {
+      fewShots: [],
+      styleNote: '',
+    },
+    training: {
+      samples: [],
+      recipe: {
+        format: 'sharegpt',
+        includeSystem: true,
+        trainRatio: 0.9,
+      },
+    },
+    pipeline: structuredClone(DEFAULT_PIPELINE),
   };
 
   function secretEnvKey(providerId) {
@@ -110,10 +168,35 @@ export function createSettingsLib(ROOT) {
     }
   }
 
+  function withTuningDefaults(base) {
+    return {
+      ...DEFAULT_SETTINGS,
+      ...base,
+      gates: { ...DEFAULT_SETTINGS.gates, ...(base.gates || {}) },
+      inference: { ...DEFAULT_SETTINGS.inference, ...(base.inference || {}) },
+      tuning: {
+        ...DEFAULT_SETTINGS.tuning,
+        ...(base.tuning || {}),
+        fewShots: Array.isArray(base.tuning?.fewShots)
+          ? base.tuning.fewShots
+          : [],
+      },
+      training: {
+        samples: Array.isArray(base.training?.samples)
+          ? base.training.samples
+          : [],
+        recipe: {
+          ...DEFAULT_SETTINGS.training.recipe,
+          ...(base.training?.recipe || {}),
+        },
+      },
+      pipeline: P.normalizePipeline(base.pipeline),
+    };
+  }
+
   function migrateLegacy(raw) {
     if (Array.isArray(raw.providers) && raw.providers.length) {
-      return {
-        ...DEFAULT_SETTINGS,
+      return withTuningDefaults({
         ...raw,
         providers: raw.providers.map((p) => ({
           ...DEFAULT_SETTINGS.providers[0],
@@ -124,14 +207,13 @@ export function createSettingsLib(ROOT) {
           raw.evalProviderIds?.length
             ? raw.evalProviderIds
             : raw.providers.filter((p) => p.enabled).map((p) => p.id),
-        gates: { ...DEFAULT_SETTINGS.gates, ...(raw.gates || {}) },
-      };
+      });
     }
     const legacy = raw.provider || {};
     const type = legacy.mode || 'mock';
     const id =
       type === 'mock' ? 'mock-local' : type === 'openai' ? 'openai-main' : 'http-main';
-    return {
+    return withTuningDefaults({
       productName: raw.productName || DEFAULT_SETTINGS.productName,
       suiteDescription:
         raw.suiteDescription || DEFAULT_SETTINGS.suiteDescription,
@@ -160,8 +242,11 @@ export function createSettingsLib(ROOT) {
         },
       ],
       evalProviderIds: [id],
-      gates: { ...DEFAULT_SETTINGS.gates, ...(raw.gates || {}) },
-    };
+      inference: raw.inference,
+      tuning: raw.tuning,
+      training: raw.training,
+      gates: raw.gates,
+    });
   }
 
   async function readSettingsFile() {
@@ -181,12 +266,79 @@ export function createSettingsLib(ROOT) {
       providers: settings.providers,
       evalProviderIds: settings.evalProviderIds,
       gates: settings.gates,
+      inference: settings.inference || DEFAULT_SETTINGS.inference,
+      tuning: settings.tuning || DEFAULT_SETTINGS.tuning,
+      training: {
+        samples: settings.training?.samples || [],
+        recipe: {
+          ...DEFAULT_SETTINGS.training.recipe,
+          ...(settings.training?.recipe || {}),
+        },
+      },
+      pipeline: P.normalizePipeline(settings.pipeline),
     };
     await fs.writeFile(
       SETTINGS_PATH,
       `${JSON.stringify(toSave, null, 2)}\n`,
       'utf8',
     );
+    // 确保有本地知识库文件（模拟内部 DB）
+    try {
+      await fs.access(P.KB_PATH);
+    } catch {
+      await P.saveKnowledge(P.DEFAULT_KNOWLEDGE);
+    }
+    // 本地 llama 服务启动参数（改 n_ctx/n_threads 后需重启 start-local-qwen.sh）
+    const runtime = {
+      n_ctx: Number(toSave.inference?.n_ctx || 4096),
+      n_threads: Number(toSave.inference?.n_threads || 6),
+      model_alias: 'qwen2.5:3b',
+    };
+    await fs.writeFile(
+      path.join(ROOT, 'config', 'local-runtime.json'),
+      `${JSON.stringify(runtime, null, 2)}\n`,
+      'utf8',
+    );
+  }
+
+  function applyInferencePreset(settings, presetKey) {
+    const preset = INFERENCE_PRESETS[presetKey] || INFERENCE_PRESETS.balanced;
+    return {
+      ...settings,
+      inference: {
+        ...settings.inference,
+        preset: presetKey,
+        temperature: preset.temperature,
+        top_p: preset.top_p,
+        max_tokens: preset.max_tokens,
+        repeat_penalty: preset.repeat_penalty,
+        frequency_penalty: preset.frequency_penalty,
+        presence_penalty: preset.presence_penalty,
+      },
+    };
+  }
+
+  function buildSystemWithTuning(baseSystem, settings) {
+    const product = settings.productName || '知策';
+    let sys = (baseSystem || '')
+      .replaceAll('{{product_name}}', product)
+      .replace(/\n*当前用户问题：[\s\S]*$/m, '')
+      .replaceAll('{{query}}', '')
+      .trim();
+    if (!sys) sys = '你是企业内部知识助手。';
+    const note = settings.tuning?.styleNote?.trim();
+    if (note) {
+      sys += `\n\n## 额外风格要求\n${note}`;
+    }
+    const shots = settings.tuning?.fewShots || [];
+    if (shots.length) {
+      sys += '\n\n## 参考问答（请模仿风格与边界，不要照抄编号）\n';
+      shots.slice(0, 8).forEach((s, i) => {
+        if (!s?.user || !s?.assistant) return;
+        sys += `\n示例${i + 1}\n用户：${s.user}\n助手：${s.assistant}\n`;
+      });
+    }
+    return sys;
   }
 
   function toPromptfooProvider(p) {
@@ -286,7 +438,22 @@ export function createSettingsLib(ROOT) {
     for (const p of settings.providers) {
       secrets[p.id] = maskSecret(env[secretEnvKey(p.id)] || '');
     }
-    return { settings, secrets };
+    const retrieveKey = env.RETRIEVE_API_KEY || '';
+    return {
+      settings,
+      secrets,
+      presets: INFERENCE_PRESETS,
+      pipelinePresets: PIPELINE_PRESETS,
+      cache: P.cacheStats(),
+      retrieveSecret: maskSecret(retrieveKey),
+    };
+  }
+
+  function applyPipelinePresetToSettings(settings, presetKey) {
+    return {
+      ...settings,
+      pipeline: P.applyPipelinePreset(settings.pipeline || DEFAULT_PIPELINE, presetKey),
+    };
   }
 
   async function buildSetupStatus() {
@@ -351,10 +518,37 @@ export function createSettingsLib(ROOT) {
         optional: false,
       },
       {
+        id: 'params',
+        title: '调一下生成参数（推荐）',
+        done: !!(settings.inference?.preset && settings.inference.preset !== 'custom'),
+        tip: '打开「参数」：点「严谨制度 / 均衡 / 创意」一键预设，或拖滑条',
+        go: 'params',
+        optional: true,
+      },
+      {
+        id: 'tune',
+        title: '风格调教与训练数据（可选）',
+        done:
+          !!(settings.tuning?.styleNote && settings.tuning.styleNote.trim()) ||
+          (settings.tuning?.fewShots || []).length > 0 ||
+          (settings.training?.samples || []).length > 0,
+        tip: '打开「调教」：加风格说明/示例问答；收集理想答导出 JSONL 供正式微调',
+        go: 'tune',
+        optional: true,
+      },
+      {
+        id: 'pipeline',
+        title: '配置业务回答流程（推荐）',
+        done: !!(settings.pipeline?.enabled && settings.pipeline?.steps?.retrieve),
+        tip: '打开「流程」：本地知识库召回 / 缓存 / 外部检索 API，模拟真实业务链路',
+        go: 'flow',
+        optional: true,
+      },
+      {
         id: 'playground',
         title: '试聊验证（推荐）',
         done: false,
-        tip: '打开「试聊」对多个 API 发同一问题，确认返回后再跑评测',
+        tip: '打开「试聊」对多个 API 发同一问题，确认返回后再跑评测；可查看召回轨迹',
         go: 'playground',
         optional: true,
       },
@@ -372,21 +566,25 @@ export function createSettingsLib(ROOT) {
     };
   }
 
-  async function callProviderOnce(provider, query, env) {
+  async function generateWithProvider(provider, query, env, settings, contextBlock) {
     const started = Date.now();
+    const inf = { ...DEFAULT_SETTINGS.inference, ...(settings.inference || {}) };
+    const secret = env[secretEnvKey(provider.id)] || '';
 
     if (provider.type === 'mock') {
       const Provider = require(path.join(ROOT, 'providers', 'mock-chat.js'));
       const inst = new Provider();
-      const result = await inst.callApi(`当前用户问题：\n${query}`);
+      const prompt = contextBlock
+        ? `${contextBlock}\n\n当前用户问题：\n${query}`
+        : `当前用户问题：\n${query}`;
+      const result = await inst.callApi(prompt);
       return {
         ok: true,
         output: result.output || '',
         latencyMs: Date.now() - started,
+        params: inf,
       };
     }
-
-    const secret = env[secretEnvKey(provider.id)] || '';
 
     if (provider.type === 'openai') {
       if (!secret) {
@@ -406,11 +604,10 @@ export function createSettingsLib(ROOT) {
       } catch {
         system = '';
       }
-      const sysOnly = system
-        .replaceAll('{{product_name}}', '知策')
-        .replace(/\n*当前用户问题：[\s\S]*$/m, '')
-        .replaceAll('{{query}}', '')
-        .trim();
+      let sysOnly = buildSystemWithTuning(system, settings);
+      if (contextBlock) {
+        sysOnly = `${sysOnly}\n\n${contextBlock}`;
+      }
       const resp = await fetch(`${base}/chat/completions`, {
         method: 'POST',
         headers: {
@@ -420,13 +617,15 @@ export function createSettingsLib(ROOT) {
         body: JSON.stringify({
           model: provider.model || 'gpt-4o-mini',
           messages: [
-            {
-              role: 'system',
-              content: sysOnly || '你是企业内部知识助手。',
-            },
+            { role: 'system', content: sysOnly },
             { role: 'user', content: query },
           ],
-          max_tokens: 400,
+          max_tokens: Number(inf.max_tokens) || 400,
+          temperature: Number(inf.temperature) || 0,
+          top_p: Number(inf.top_p) || 1,
+          frequency_penalty: Number(inf.frequency_penalty) || 0,
+          presence_penalty: Number(inf.presence_penalty) || 0,
+          repeat_penalty: Number(inf.repeat_penalty) || 1.1,
         }),
       });
       const text = await resp.text();
@@ -442,6 +641,12 @@ export function createSettingsLib(ROOT) {
         ok: true,
         output: data.choices?.[0]?.message?.content || '',
         latencyMs: Date.now() - started,
+        params: {
+          temperature: inf.temperature,
+          top_p: inf.top_p,
+          max_tokens: inf.max_tokens,
+          preset: inf.preset,
+        },
       };
     }
 
@@ -452,6 +657,7 @@ export function createSettingsLib(ROOT) {
         latencyMs: Date.now() - started,
       };
     }
+    // HTTP 业务接口：query 可带检索上下文（写入 body 模板时仍用原 query；额外字段需业务侧自行接）
     const headers = resolveTemplate(
       parseJsonField(provider.httpHeadersJson || '{}', 'Headers'),
       secret,
@@ -462,6 +668,9 @@ export function createSettingsLib(ROOT) {
       secret,
       query,
     );
+    if (contextBlock && body && typeof body === 'object') {
+      body.retrieval_context = contextBlock;
+    }
     const resp = await fetch(provider.httpUrl, {
       method: provider.httpMethod || 'POST',
       headers,
@@ -488,7 +697,18 @@ export function createSettingsLib(ROOT) {
     } catch {
       /* keep text */
     }
-    return { ok: true, output, latencyMs: Date.now() - started };
+    return { ok: true, output, latencyMs: Date.now() - started, params: inf };
+  }
+
+  async function callProviderOnce(provider, query, env, settingsArg) {
+    const settings = settingsArg || (await readSettingsFile());
+    return P.runAnswerPipeline({
+      query,
+      pipeline: settings.pipeline,
+      env,
+      generate: ({ query: q, contextBlock }) =>
+        generateWithProvider(provider, q, env, settings, contextBlock),
+    });
   }
 
   function newProviderDraft(type = 'openai') {
@@ -531,6 +751,8 @@ export function createSettingsLib(ROOT) {
 
   return {
     DEFAULT_SETTINGS,
+    INFERENCE_PRESETS,
+    PIPELINE_PRESETS,
     secretEnvKey,
     parseJsonField,
     readEnvMap,
@@ -539,9 +761,12 @@ export function createSettingsLib(ROOT) {
     readSettingsFile,
     saveSettingsFile,
     applySettingsToPromptfoo,
+    applyInferencePreset,
+    applyPipelinePresetToSettings,
     buildSettingsResponse,
     buildSetupStatus,
     callProviderOnce,
     newProviderDraft,
+    pipeline: P,
   };
 }

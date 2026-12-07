@@ -1,0 +1,37 @@
+name: zhice-eval-ci
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+  schedule:
+    # 每个工作日 09:00 UTC+8 ≈ 01:00 UTC
+    - cron: "0 1 * * 1-5"
+
+jobs:
+  smoke-eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+      - name: Install
+        run: npm install
+      - name: Smoke eval (mock)
+        run: npm run smoke
+      - name: Full eval (CI)
+        run: npm run eval:ci
+      - name: Render report
+        run: npm run report
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zhice-eval-reports
+          path: reports/

@@ -1,0 +1,5 @@
+{
+  "n_ctx": 4096,
+  "n_threads": 6,
+  "model_alias": "qwen2.5:3b"
+}

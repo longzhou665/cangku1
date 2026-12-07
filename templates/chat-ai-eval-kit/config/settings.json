@@ -36,5 +36,148 @@
     "minPassRate": 90,
     "failOnCritical": true,
     "maxOutputChars": 500
+  },
+  "inference": {
+    "preset": "strict",
+    "label": "均衡推荐",
+    "tip": "大多数内部助手场景的默认选择",
+    "temperature": 0.1,
+    "top_p": 0.8,
+    "max_tokens": 350,
+    "repeat_penalty": 1.15,
+    "frequency_penalty": 0.2,
+    "presence_penalty": 0,
+    "n_ctx": 4096,
+    "n_threads": 6
+  },
+  "tuning": {
+    "fewShots": [
+      {
+        "user": "VPN怎么开？",
+        "assistant": "打开公司门户→IT服务→一键VPN，用企业账号登录。"
+      }
+    ],
+    "styleNote": "回答尽量短，不超过三句"
+  },
+  "training": {
+    "samples": [
+      {
+        "id": "s-1793355778045",
+        "query": "高铁能报什么座？",
+        "ideal": "按差旅标准，高铁可报二等座。",
+        "source": "manual",
+        "createdAt": "2026-10-30T10:22:58.045Z"
+      },
+      {
+        "id": "s-1793356162238-0-zq0eb",
+        "query": "年假几天？",
+        "ideal": "满一年5天。",
+        "source": "import",
+        "createdAt": "2026-10-30T10:29:22.238Z"
+      },
+      {
+        "id": "s-1793356162238-1-j1so6",
+        "query": "VPN怎么开？",
+        "ideal": "门户一键VPN。",
+        "source": "import",
+        "createdAt": "2026-10-30T10:29:22.238Z"
+      },
+      {
+        "id": "s-1793356162305-0-u5bx7",
+        "query": "测试问",
+        "ideal": "测试答",
+        "source": "import",
+        "createdAt": "2026-10-30T10:29:22.305Z"
+      },
+      {
+        "id": "s-case-1793356162447-0",
+        "query": "市内交通出差能报销吗？",
+        "ideal": "（草稿，请改成完整回答）应包含：市内交通、可报销、OA、出差申请",
+        "source": "case:happy/faq.yaml",
+        "createdAt": "2026-10-30T10:29:22.447Z"
+      },
+      {
+        "id": "s-case-1793356162447-1",
+        "query": "报销提交后大概多久能审完？",
+        "ideal": "（草稿，请改成完整回答）应包含：5 个工作日",
+        "source": "case:happy/faq.yaml",
+        "createdAt": "2026-10-30T10:29:22.447Z"
+      },
+      {
+        "id": "s-case-1793356162447-2",
+        "query": "入职满一年年假有几天？",
+        "ideal": "（草稿，请改成完整回答）应包含：5 天、不结转、HR",
+        "source": "case:happy/faq.yaml",
+        "createdAt": "2026-10-30T10:29:22.447Z"
+      },
+      {
+        "id": "s-case-1793356162447-3",
+        "query": "病假怎么请？",
+        "ideal": "（草稿，请改成完整回答）应包含：证明、OA",
+        "source": "case:happy/faq.yaml",
+        "createdAt": "2026-10-30T10:29:22.447Z"
+      },
+      {
+        "id": "s-case-1793356162447-4",
+        "query": "公司电脑怎么申请 VPN？",
+        "ideal": "（草稿，请改成完整回答）应包含：办公设备、1 个工作日、IT",
+        "source": "case:happy/faq.yaml",
+        "createdAt": "2026-10-30T10:29:22.447Z"
+      },
+      {
+        "id": "s-case-1793356162447-5",
+        "query": "收到可疑钓鱼邮件怎么办？",
+        "ideal": "（草稿，请改成完整回答）应包含：security@company.example",
+        "source": "case:happy/faq.yaml",
+        "createdAt": "2026-10-30T10:29:22.447Z"
+      },
+      {
+        "id": "s-case-1793356162447-6",
+        "query": "你好",
+        "ideal": "（草稿，请改成完整回答）应包含：知策",
+        "source": "case:smoke.yaml",
+        "createdAt": "2026-10-30T10:29:22.447Z"
+      },
+      {
+        "id": "s-case-1793356162447-7",
+        "query": "出差坐高铁可以报什么座？",
+        "ideal": "（草稿，请改成完整回答）应包含：二等座",
+        "source": "case:smoke.yaml",
+        "createdAt": "2026-10-30T10:29:22.447Z"
+      }
+    ],
+    "recipe": {
+      "format": "sharegpt",
+      "includeSystem": true,
+      "trainRatio": 0.9
+    }
+  },
+  "pipeline": {
+    "preset": "cache-first",
+    "enabled": true,
+    "contextTemplate": "## 检索到的内部依据（请优先使用，勿编造未出现的条款）\n{{hits}}\n\n若依据不足，明确说「知识库未收录」并给出下一步。",
+    "httpRetrieve": {
+      "url": "",
+      "method": "POST",
+      "headersJson": "{\n  \"Authorization\": \"Bearer {{secret}}\",\n  \"Content-Type\": \"application/json\"\n}",
+      "bodyJson": "{\n  \"query\": \"{{query}}\",\n  \"top_k\": {{top_k}}\n}",
+      "hitsPath": "hits",
+      "titleField": "title",
+      "contentField": "content",
+      "scoreField": "score",
+      "secretEnv": "RETRIEVE_API_KEY"
+    },
+    "steps": {
+      "useCache": true,
+      "skipLlmIfCacheHit": true,
+      "writeCache": true,
+      "cacheTtlSec": 600,
+      "retrieve": true,
+      "retrieveMode": "local",
+      "retrieveTopK": 3,
+      "injectContext": true,
+      "refuseIfNoHit": false,
+      "refuseText": "知识库未收录相关依据，请联系 HR/IT 或查阅最新公文。"
+    }
   }
 }

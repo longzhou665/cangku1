@@ -1,5 +1,5 @@
 # 由控制台自动生成，请在 UI 修改
-# 2026-10-30T08:36:01.106Z
+# 2026-11-30T09:53:35.278Z
 description: 知策（内部知识助手标准评测套件）
 prompts:
   - file://prompts/system.md
